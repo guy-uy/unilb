@@ -1,0 +1,78 @@
+// Command lb is the Universal Load Balancer.
+//
+//	go run ./cmd/lb -config config.yaml
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"universal-lb/internal/balancer"
+	"universal-lb/internal/config"
+	"universal-lb/internal/health"
+	"universal-lb/internal/proxy"
+)
+
+func main() {
+	configPath := flag.String("config", "config.yaml", "path to the config file")
+	flag.Parse()
+
+	// 1. Load settings.
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// 2. Turn the config entries into Backend objects.
+	backends := make([]*balancer.Backend, 0, len(cfg.Backends))
+	for _, bc := range cfg.Backends {
+		u, _ := url.Parse(bc.URL) // already validated in config.Load
+		backends = append(backends, balancer.NewBackend(bc.Name, u))
+	}
+
+	// 3. ctx is cancelled when you press Ctrl+C (SIGINT) or the OS asks us
+	// to stop (SIGTERM, e.g. Docker stopping the container).
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// 4. Start health checks in the background. `go` starts a goroutine:
+	// the function runs concurrently while main continues.
+	checker := health.NewChecker(backends, cfg.HealthCheck)
+	go checker.Run(ctx)
+
+	// 5. Wire the pieces: algorithm -> proxy -> HTTP server.
+	rr := balancer.NewRoundRobin(backends)
+	server := &http.Server{
+		Addr:    cfg.Listen,
+		Handler: proxy.New(rr, backends),
+		// Protects against clients that open a connection and send headers
+		// very slowly to tie up the server (the "Slowloris" attack).
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("load balancer listening on %s with %d backends", cfg.Listen, len(backends))
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	// 6. Wait here until Ctrl+C, then shut down gracefully:
+	// stop accepting new requests but let in-flight ones finish (up to 10s).
+	<-ctx.Done()
+	log.Println("shutting down...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("shutdown error: %v", err)
+	}
+	log.Println("bye")
+}

@@ -1,0 +1,58 @@
+package proxy
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"universal-lb/internal/balancer"
+)
+
+// End-to-end: real HTTP servers as backends, a real request through the proxy.
+func TestProxyForwardsAndRotates(t *testing.T) {
+	var backends []*balancer.Backend
+	for _, name := range []string{"one", "two"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, "hello from "+name+" "+r.URL.Path)
+		}))
+		defer srv.Close()
+		u, _ := url.Parse(srv.URL)
+		backends = append(backends, balancer.NewBackend(name, u))
+	}
+
+	lb := httptest.NewServer(New(balancer.NewRoundRobin(backends), backends))
+	defer lb.Close()
+
+	for _, want := range []string{"one", "two", "one"} {
+		resp, err := http.Get(lb.URL + "/hi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		if got := resp.Header.Get("X-Served-By"); got != want {
+			t.Errorf("X-Served-By = %q, want %q", got, want)
+		}
+		if !strings.Contains(string(body), "hello from "+want+" /hi") {
+			t.Errorf("body = %q", body)
+		}
+	}
+}
+
+func TestProxyNoHealthyBackends(t *testing.T) {
+	u, _ := url.Parse("http://unused.test")
+	be := balancer.NewBackend("down", u)
+	be.SetHealthy(false)
+	backends := []*balancer.Backend{be}
+
+	rec := httptest.NewRecorder()
+	New(balancer.NewRoundRobin(backends), backends).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", rec.Code)
+	}
+}

@@ -1,0 +1,20 @@
+# Universal Load Balancer - MVP config
+
+# Address the load balancer listens on. ":8080" means port 8080 on every network interface.
+listen: ":8080"
+
+# The servers that do the real work.
+backends:
+  - name: server-1
+    url: http://localhost:9001
+  - name: server-2
+    url: http://localhost:9002
+  - name: server-3
+    url: http://localhost:9003
+
+health_check:
+  path: /health            # URL the LB calls on each backend
+  interval: 2s             # how often to check
+  timeout: 1s              # how long to wait for an answer
+  unhealthy_threshold: 3   # failures in a row -> mark DOWN
+  healthy_threshold: 2     # successes in a row -> mark UP again
