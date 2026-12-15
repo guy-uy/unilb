@@ -1,20 +1,32 @@
-# Universal Load Balancer - MVP config
+# Universal Load Balancer config
 
 # Address the load balancer listens on. ":8080" means port 8080 on every network interface.
 listen: ":8080"
 
+# How to pick a backend: round_robin (ignores weights) or weighted_round_robin.
+algorithm: weighted_round_robin
+
 # The servers that do the real work.
+# weight = share of traffic. Here server-1 gets 3 of every 5 requests.
+# Leave weight out for 1. Set it to 0 to "drain" a server (no new traffic).
 backends:
   - name: server-1
     url: http://localhost:9001
+    weight: 3
   - name: server-2
     url: http://localhost:9002
+    weight: 1
   - name: server-3
     url: http://localhost:9003
+    weight: 1
 
 health_check:
   path: /health            # URL the LB calls on each backend
   interval: 2s             # how often to check
   timeout: 1s              # how long to wait for an answer
-  unhealthy_threshold: 3   # failures in a row -> mark DOWN
-  healthy_threshold: 2     # successes in a row -> mark UP again
+  unhealthy_threshold: 3   # failures in a row (health checks + failed real requests) -> DOWN
+  healthy_threshold: 2     # successful health checks in a row -> UP again
+
+proxy:
+  max_attempts: 3          # backends one request may try; only GET/HEAD/OPTIONS are retried
+  connect_timeout: 2s      # give up connecting to a backend after this long

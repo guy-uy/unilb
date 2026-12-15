@@ -27,7 +27,7 @@ func TestThresholds(t *testing.T) {
 	defer srv.Close()
 
 	u, _ := url.Parse(srv.URL)
-	be := balancer.NewBackend("fake", u)
+	be := balancer.NewBackend("fake", u, 1)
 	c := NewChecker([]*balancer.Backend{be}, config.HealthCheck{
 		Path: "/health", Timeout: time.Second,
 		UnhealthyThreshold: 3, HealthyThreshold: 2,

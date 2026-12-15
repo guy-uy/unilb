@@ -12,7 +12,7 @@ func newTestBackends(n int) []*Backend {
 	for i := range n {
 		name := string(rune('a' + i))
 		u, _ := url.Parse("http://" + name + ".test")
-		out = append(out, NewBackend(name, u))
+		out = append(out, NewBackend(name, u, 1))
 	}
 	return out
 }

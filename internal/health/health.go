@@ -1,5 +1,10 @@
-// Package health runs active health checks: every few seconds it calls each
-// backend's health URL and marks the backend up or down.
+// Package health decides whether each backend is up or down, using two signals:
+//
+//   - Active checks: every few seconds we call each backend's health URL.
+//   - Passive checks: the proxy reports real requests that failed (ReportFailure).
+//
+// Both feed the same failure streak, so a crashed backend is removed after
+// a few failed real requests, without waiting for the next health check.
 package health
 
 import (
@@ -21,12 +26,17 @@ type Checker struct {
 	client   *http.Client
 
 	// streaks remembers how many checks in a row passed or failed, per backend.
-	// The map itself is built once and never changed, and each goroutine only
-	// touches its own backend's streak, so no lock is needed.
+	// The map itself is built once and never changed, so reading it from many
+	// goroutines is safe. The streak values inside it are not: see streak.mu.
 	streaks map[*balancer.Backend]*streak
 }
 
+// streak is updated by the health checker AND by any request goroutine that
+// reports a failure, so it needs a lock. We use a Mutex instead of atomics
+// because we update two fields together and then decide on a state change;
+// that whole sequence must happen as one step.
 type streak struct {
+	mu        sync.Mutex
 	successes int
 	failures  int
 }
@@ -74,26 +84,49 @@ func (c *Checker) CheckAll(ctx context.Context) {
 	wg.Wait()
 }
 
-// checkOne probes one backend and applies the thresholds.
+// checkOne probes one backend and records the result.
 func (c *Checker) checkOne(ctx context.Context, b *balancer.Backend) {
-	ok := c.probe(ctx, b)
-	s := c.streaks[b]
-
-	if ok {
-		s.failures = 0
-		s.successes++
-		if !b.Healthy() && s.successes >= c.cfg.HealthyThreshold {
-			b.SetHealthy(true)
-			log.Printf("health: %s is UP (passed %d checks in a row)", b.Name, s.successes)
-		}
-		return
+	if c.probe(ctx, b) {
+		c.recordSuccess(b)
+	} else {
+		c.recordFailure(b, "health check")
 	}
+}
+
+// ReportFailure is the passive check: the proxy calls it when a real request
+// to b failed (connection refused, timeout...). It counts toward the same
+// failure streak as active checks.
+//
+// Only successful ACTIVE checks reset the streak, so passive failures add up
+// between two health checks. Under heavy traffic, that means a dead backend
+// is removed within milliseconds instead of seconds.
+func (c *Checker) ReportFailure(b *balancer.Backend) {
+	c.recordFailure(b, "live traffic")
+}
+
+func (c *Checker) recordSuccess(b *balancer.Backend) {
+	s := c.streaks[b]
+	s.mu.Lock()
+	defer s.mu.Unlock() // defer runs when the function returns, so we never forget to unlock
+
+	s.failures = 0
+	s.successes++
+	if !b.Healthy() && s.successes >= c.cfg.HealthyThreshold {
+		b.SetHealthy(true)
+		log.Printf("health: %s is UP (passed %d checks in a row)", b.Name, s.successes)
+	}
+}
+
+func (c *Checker) recordFailure(b *balancer.Backend, source string) {
+	s := c.streaks[b]
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	s.successes = 0
 	s.failures++
 	if b.Healthy() && s.failures >= c.cfg.UnhealthyThreshold {
 		b.SetHealthy(false)
-		log.Printf("health: %s is DOWN (failed %d checks in a row)", b.Name, s.failures)
+		log.Printf("health: %s is DOWN (%d failures in a row, last from %s)", b.Name, s.failures, source)
 	}
 }
 

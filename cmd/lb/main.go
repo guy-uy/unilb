@@ -35,7 +35,7 @@ func main() {
 	backends := make([]*balancer.Backend, 0, len(cfg.Backends))
 	for _, bc := range cfg.Backends {
 		u, _ := url.Parse(bc.URL) // already validated in config.Load
-		backends = append(backends, balancer.NewBackend(bc.Name, u))
+		backends = append(backends, balancer.NewBackend(bc.Name, u, bc.WeightOrDefault()))
 	}
 
 	// 3. ctx is cancelled when you press Ctrl+C (SIGINT) or the OS asks us
@@ -49,17 +49,25 @@ func main() {
 	go checker.Run(ctx)
 
 	// 5. Wire the pieces: algorithm -> proxy -> HTTP server.
-	rr := balancer.NewRoundRobin(backends)
+	algo, err := balancer.New(cfg.Algorithm, backends)
+	if err != nil {
+		log.Fatal(err)
+	}
+	handler := proxy.New(algo, backends, proxy.Options{
+		MaxAttempts:    cfg.Proxy.MaxAttempts,
+		ConnectTimeout: cfg.Proxy.ConnectTimeout,
+		OnFailure:      checker.ReportFailure, // passive health checks
+	})
 	server := &http.Server{
 		Addr:    cfg.Listen,
-		Handler: proxy.New(rr, backends),
+		Handler: handler,
 		// Protects against clients that open a connection and send headers
 		// very slowly to tie up the server (the "Slowloris" attack).
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	go func() {
-		log.Printf("load balancer listening on %s with %d backends", cfg.Listen, len(backends))
+		log.Printf("load balancer listening on %s with %d backends (%s)", cfg.Listen, len(backends), cfg.Algorithm)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatal(err)
 		}

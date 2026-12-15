@@ -20,10 +20,10 @@ func TestProxyForwardsAndRotates(t *testing.T) {
 		}))
 		defer srv.Close()
 		u, _ := url.Parse(srv.URL)
-		backends = append(backends, balancer.NewBackend(name, u))
+		backends = append(backends, balancer.NewBackend(name, u, 1))
 	}
 
-	lb := httptest.NewServer(New(balancer.NewRoundRobin(backends), backends))
+	lb := httptest.NewServer(New(balancer.NewRoundRobin(backends), backends, Options{}))
 	defer lb.Close()
 
 	for _, want := range []string{"one", "two", "one"} {
@@ -45,12 +45,12 @@ func TestProxyForwardsAndRotates(t *testing.T) {
 
 func TestProxyNoHealthyBackends(t *testing.T) {
 	u, _ := url.Parse("http://unused.test")
-	be := balancer.NewBackend("down", u)
+	be := balancer.NewBackend("down", u, 1)
 	be.SetHealthy(false)
 	backends := []*balancer.Backend{be}
 
 	rec := httptest.NewRecorder()
-	New(balancer.NewRoundRobin(backends), backends).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	New(balancer.NewRoundRobin(backends), backends, Options{}).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want 503", rec.Code)
