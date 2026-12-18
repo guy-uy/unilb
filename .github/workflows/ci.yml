@@ -6,7 +6,7 @@ name: CI
 on:
   push:
     branches: ["**"]
-    tags-ignore: ["**"] # tags are handled by the release workflow (see docs/cd-plan.md)
+    tags-ignore: ["**"] # tags are handled by the release workflow (release.yml)
   pull_request:
 
 # A new push to the same branch cancels the run still going for the old one.
@@ -90,3 +90,36 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0" # a fully static binary: copy it anywhere and run it
         run: go build -trimpath -ldflags="-s -w" -o /dev/null ./cmd/lb
+
+  container:
+    name: Container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the images
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true # keep it in the local Docker for the smoke test
+          tags: universal-lb:ci
+          build-args: VERSION=ci
+          # Reuse layers between runs (stored in the GitHub Actions cache).
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build the demo backend
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: demo-backend
+          load: true
+          tags: ulb-demo-backend
+          cache-from: type=gha
+      - name: Smoke test
+        run: scripts/smoke-test.sh universal-lb:ci ci
+      - name: Release config is valid
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: check

@@ -1,0 +1,53 @@
+# systemd service for the Universal Load Balancer (Linux).
+#
+# Install (as root):
+#   install -m 0755 lb /usr/local/bin/lb
+#   install -d /etc/universal-lb && install -m 0640 config.yaml /etc/universal-lb/
+#   printf 'ULB_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 24)" > /etc/universal-lb/env
+#   chmod 0600 /etc/universal-lb/env
+#   cp universal-lb.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now universal-lb
+#   journalctl -u universal-lb -f      # logs
+
+[Unit]
+Description=Universal Load Balancer
+Documentation=https://github.com/guy-uy/Universal-LB
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/lb -config /etc/universal-lb/config.yaml
+# Secrets live in a root-only file, not in the config or this unit.
+EnvironmentFile=-/etc/universal-lb/env
+Restart=on-failure
+RestartSec=2s
+# The LB finishes in-flight requests for up to 15 s after SIGTERM.
+TimeoutStopSec=20s
+
+# Run as a throwaway user that exists only while the service runs.
+DynamicUser=yes
+# The feedback dataset goes to /var/lib/universal-lb (set feedback_file).
+StateDirectory=universal-lb
+WorkingDirectory=/var/lib/universal-lb
+
+# Hardening: read-only system, no privileges, no access to home folders.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+# To listen on a port below 1024 (like 80), replace the line above with:
+# AmbientCapabilities=CAP_NET_BIND_SERVICE
+# CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

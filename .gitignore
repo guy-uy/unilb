@@ -1,5 +1,6 @@
 # Build output
 bin/
+dist/
 *.exe
 
 # Logs
@@ -7,3 +8,6 @@ bin/
 
 # Runtime data (feedback dataset)
 data/
+
+# Secrets for docker compose
+.env

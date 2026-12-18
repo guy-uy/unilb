@@ -1,0 +1,43 @@
+# Config for the compose.yaml + compose.ai.yaml demo (local AI advisor).
+# Same as compose-config.yaml except the control section.
+
+listen: ":8080"
+algorithm: weighted_round_robin
+
+backends:
+  - name: server-1
+    url: http://server-1:9001
+    platform: docker
+  - name: server-2
+    url: http://server-2:9001
+    platform: docker
+  - name: server-3
+    url: http://server-3:9001
+    platform: docker
+    notes: "simulated old machine (150 ms per request)"
+
+health_check:
+  path: /health
+  interval: 5s
+  timeout: 2s
+
+admin:
+  listen: ":9090" # published only on the host's 127.0.0.1 by compose.yaml
+
+log:
+  format: json
+
+control:
+  mode: suggest
+  advisor: ollama
+  # CPU-only machines need a long interval: a decision can take 10-20 s
+  # there. With a GPU, 10s works (about 2 s per decision).
+  interval: 30s
+  feedback_file: /var/lib/universal-lb/feedback.jsonl
+  policy: "server-3 is an old machine: keep its traffic low during working hours (09:00-18:00)."
+  ollama:
+    url: http://ollama:11434 # the compose service name
+    model: gemma4:e4b-it-qat
+    effort: low
+    timeout: 25s
+    fallback: rules # model down or still downloading: the rules decide

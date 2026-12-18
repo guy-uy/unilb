@@ -48,7 +48,8 @@ seen=$(for _ in $(seq 1 10); do curl -fsS http://127.0.0.1:18080/; done | sort -
 # 2. Readiness, version, and the admin token.
 curl -fsS http://127.0.0.1:19090/readyz > /dev/null || fail "/readyz"
 if [ -n "$want_version" ]; then
-  curl -fsS http://127.0.0.1:19090/healthz | grep -q "\"$want_version\"" || fail "version is not $want_version"
+  health=$(curl -fsS http://127.0.0.1:19090/healthz) || fail "/healthz"
+  grep -q "\"$want_version\"" <<< "$health" || fail "version is not $want_version"
 fi
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19090/backends)
 [ "$code" = 401 ] || fail "admin API without token answered $code, want 401"

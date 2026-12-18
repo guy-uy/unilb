@@ -4,7 +4,7 @@
 
 A lightweight HTTP load balancer written in Go, growing into an **AI-assisted** load balancer: a fast, simple data plane routes every request, and a separate control plane (rules, or a local AI model chosen per load balancer) tunes it. The user can always see and override what it does.
 
-> Status: round robin, weighted round robin and least-connections; active and passive health checks; safe retries; live per-backend stats; a control plane with off / suggest / auto modes, a fact-checking verifier and guardrails, driven by rules or a local AI model (Ollama) that also follows plain-English policies; an admin API and a web dashboard; CI on every push.
+> Status: round robin, weighted round robin and least-connections; active and passive health checks; safe retries; live per-backend stats; a control plane with off / suggest / auto modes, a fact-checking verifier and guardrails, driven by rules or a local AI model (Ollama) that also follows plain-English policies; an admin API and a web dashboard protected by a token; a 19 MB container image, Compose, systemd and Kubernetes deployments; CI on every push and signed, multi-platform releases.
 
 ![Dashboard: network map, backends, and an AI suggestion driven by a plain-English policy](docs/dashboard.jpg)
 
@@ -33,7 +33,8 @@ Client ──▶  │ proxy ──▶ Balancer (weight × scale) ──▶ backe
 - `internal/health`: active and passive health checks with up/down thresholds
 - `internal/proxy`: forwards requests with `httputil.ReverseProxy`, retries safe requests
 - `internal/control`: the control plane: `Advisor` interface, rule-based and Ollama advisors, fallback, controller with modes and guardrails
-- `internal/admin`: control panel API and the embedded web dashboard (`internal/admin/ui`)
+- `internal/admin`: control panel API, health endpoints, token check and the embedded web dashboard (`internal/admin/ui`)
+- `internal/app`: assembles everything from a config; its tests run the real load balancer end to end
 - `cmd/advisor-eval`: benchmarks advisors (rules and AI models) on labeled scenarios
 
 ## Run it locally
@@ -60,9 +61,19 @@ Send requests and watch the `X-Served-By` header:
 curl.exe -i http://localhost:8080/
 ```
 
+## Deploy
+
+```
+docker run -p 8080:8080 -p 127.0.0.1:9090:9090 \
+  -e ULB_BACKENDS="web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80" \
+  -e ULB_ADMIN_TOKEN="$(openssl rand -hex 24)" ghcr.io/guy-uy/universal-lb
+```
+
+Or try the full demo (load balancer, three fake backends, optional local AI) with `docker compose up --build`. Docker, Compose, systemd and Kubernetes setups, and how signed releases are built: [docs/deployment.md](docs/deployment.md).
+
 ## Admin API
 
-Listens on `127.0.0.1:9090` by default (this machine only).
+Listens on `127.0.0.1:9090` by default (this machine only). When `ULB_ADMIN_TOKEN` is set, every request needs `Authorization: Bearer <token>`, except the dashboard's files and the health checks. An admin port reachable from other machines **requires** a token: the load balancer refuses to start without one.
 
 | Request | What it does |
 |---|---|
@@ -72,8 +83,10 @@ Listens on `127.0.0.1:9090` by default (this machine only).
 | `GET /control` | mode, pending suggestions, history of changes |
 | `PUT /control/mode` `{"mode": "auto"}` | switch between off / suggest / auto |
 | `PUT /control/policy` `{"policy": "..."}` | plain-English guidance for the AI advisor |
-| `POST /control/suggestions/{id}/approve` | apply a pending suggestion |
+| `POST /control/suggestions/{id}/approve` | apply a pending suggestion; optional body `{"backend": "...", "to_scale": 50}` refuses it if the suggestion changed |
 | `POST /control/suggestions/{id}/reject` | discard a pending suggestion (recorded as feedback) |
+| `GET /healthz` | liveness: 200 while the process runs, with its version |
+| `GET /readyz` | readiness: 200 if at least one backend can take traffic, else 503 |
 | `GET /` | the web dashboard |
 
 Changes from other websites are refused (Go's `CrossOriginProtection`, against CSRF), and the dashboard is served with a strict Content-Security-Policy.
@@ -129,6 +142,8 @@ The model was chosen by measurement, not guesswork: `cmd/advisor-eval` scores ad
 | qwen3:4b-instruct (lighter) | 93.3% | 90.0% | 2.5% | ~1.5 s |
 | llama3.2 3B (not recommended) | 73.4% | 80.0% | 3.2% | ~1.2 s |
 
+Since then, 3 harder scenarios at the edges of time windows (18:17 against "09:00-18:00") were added, and the advisor now gets each policy time window with "is now inside?" computed in code. On all 34 scenarios: gemma4 95.1% accurate, 97.1% after verification, 1.0% harmful; rules 94.2%.
+
 Each load balancer has its own config, so each can use a different model and effort. `medium` and `high` need a model that supports thinking; they are much slower and are only worth it with a long `interval`. Keep `mode: suggest` until you trust the model: every approval or rejection you make is saved to `control.feedback_file`, a dataset of your own judgement for evaluating (or later fine-tuning) the model.
 
 ## Test
@@ -138,7 +153,9 @@ go test ./...
 go run ./cmd/advisor-eval -advisors rules
 ```
 
-CI (GitHub Actions) runs on every push and pull request: `golangci-lint` (including gofmt), tests on Linux (with the race detector), Windows and macOS, `govulncheck`, and cross-compiled builds for Linux, Windows and macOS. The release and deployment plan is in [docs/cd-plan.md](docs/cd-plan.md).
+`internal/app` tests start the real load balancer on real ports and put it through production failures: a backend dying and coming back, all backends down, a POST that must not be retried, 5xx answers, 32 MB uploads, streaming (server-sent events), clients giving up, graceful shutdown with requests in flight, a port already in use, the AI being unreachable, and 600 concurrent requests while weights change.
+
+CI (GitHub Actions) runs on every push and pull request: `golangci-lint` (including gofmt), tests on Linux (with the race detector), Windows and macOS, `govulncheck`, cross-compiled builds, and the container image built and smoke-tested. Pushing a `v*` tag publishes a signed release: [docs/deployment.md](docs/deployment.md#how-releases-work-cd).
 
 ## Roadmap
 
@@ -148,5 +165,5 @@ CI (GitHub Actions) runs on every push and pull request: `golangci-lint` (includ
 4. ✅ Control plane with rule-based tuning, off / suggest / auto modes, guardrails
 5. ✅ Local AI advisor (Ollama) with per-LB model and effort, rules fallback
 6. ✅ Web dashboard, verified AI actions, plain-English policies, evaluation harness, CI
-7. Security levels (none → API key → TLS → mTLS)
-8. CD: signed releases, Docker image, deployment ([plan](docs/cd-plan.md)); multiple LBs
+7. ✅ Deployment: container image, Compose, systemd, Kubernetes; admin token; signed releases (CD)
+8. Security levels for traffic (TLS → mTLS), shared state for multiple replicas

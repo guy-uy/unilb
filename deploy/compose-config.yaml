@@ -1,0 +1,36 @@
+# Config for the compose.yaml demo. Backend URLs use the compose service
+# names: Docker's internal DNS resolves "server-1" to that container.
+# For your own servers, replace the backends below (any reachable URL works:
+# LAN IPs, cloud hostnames, host.docker.internal for this computer).
+
+listen: ":8080"
+algorithm: weighted_round_robin
+
+backends:
+  - name: server-1
+    url: http://server-1:9001
+    platform: docker
+  - name: server-2
+    url: http://server-2:9001
+    platform: docker
+  - name: server-3
+    url: http://server-3:9001
+    platform: docker
+    notes: "simulated old machine (150 ms per request)"
+
+health_check:
+  path: /health
+  interval: 5s
+  timeout: 2s
+
+admin:
+  listen: ":9090" # published only on the host's 127.0.0.1 by compose.yaml
+
+log:
+  format: json
+
+control:
+  mode: suggest
+  advisor: rules
+  interval: 10s
+  feedback_file: /var/lib/universal-lb/feedback.jsonl

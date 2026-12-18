@@ -1,0 +1,65 @@
+# A complete demo on your machine: the load balancer, three fake backends
+# (one of them slow) and, optionally, a local AI model.
+#
+#   1. Create a .env file next to this one with a secret token and your time zone:
+#        ULB_ADMIN_TOKEN=<a long random string, e.g. from: openssl rand -hex 24>
+#        TZ=Europe/London
+#   2. docker compose up --build
+#      With the local AI advisor (adds Ollama, downloads a ~5 GB model once):
+#      docker compose -f compose.yaml -f compose.ai.yaml up --build
+#   3. Send traffic:  http://localhost:8080
+#      Dashboard:     http://localhost:9090   (paste the token)
+#
+# For a real deployment, replace the demo backends with your servers in
+# deploy/compose-config.yaml (or set ULB_BACKENDS). See docs/deployment.md.
+
+name: universal-lb
+
+services:
+  lb:
+    build: .
+    image: ghcr.io/guy-uy/universal-lb:latest
+    ports:
+      - "8080:8080"           # traffic: open to your network
+      - "127.0.0.1:9090:9090" # admin + dashboard: only this computer
+    environment:
+      # ":?" stops compose with this message if the variable is missing.
+      ULB_ADMIN_TOKEN: ${ULB_ADMIN_TOKEN:?create a .env file with ULB_ADMIN_TOKEN=<long random string>}
+      # Containers run in UTC. Policy hours ("09:00-18:00") use this zone:
+      # put e.g. TZ=Europe/London in .env.
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./deploy/compose-config.yaml:/etc/universal-lb/config.yaml:ro
+      - lb-data:/var/lib/universal-lb # keeps the AI feedback dataset
+    depends_on:
+      - server-1
+      - server-2
+      - server-3
+    restart: unless-stopped
+    # Hardening: the container can't write outside its volume, has no Linux
+    # privileges, and can't gain new ones.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Give in-flight requests time to finish on `docker compose down`
+    # (the LB waits up to 15 s after SIGTERM).
+    stop_grace_period: 20s
+
+  # Three fake backends. server-3 is slow, like an old machine at home.
+  server-1: &demo-backend
+    build:
+      context: .
+      target: demo-backend
+    image: ulb-demo-backend
+    command: ["-port", "9001", "-name", "server-1"]
+    read_only: true
+    cap_drop: [ALL]
+  server-2:
+    <<: *demo-backend
+    command: ["-port", "9001", "-name", "server-2"]
+  server-3:
+    <<: *demo-backend
+    command: ["-port", "9001", "-name", "server-3", "-delay", "150ms"]
+
+volumes:
+  lb-data:

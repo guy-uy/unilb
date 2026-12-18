@@ -1,0 +1,108 @@
+# Continuous Delivery: pushing a version tag publishes a release.
+#
+#   git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
+#
+# Builds binaries for 7 platforms, a multi-arch image on ghcr.io, SBOMs,
+# signs everything keylessly, attests the build provenance, then pulls the
+# published image back and smoke-tests it. See docs/deployment.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+# Never run two releases at once; never cancel one halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # The same checks as CI, on the exact tagged commit: a tag on a broken
+  # commit must not become a release.
+  verify:
+    name: Verify the tagged commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  release:
+    name: Build, sign and publish
+    needs: verify
+    runs-on: ubuntu-latest
+    # Least privilege, for this job only.
+    permissions:
+      contents: write     # create the GitHub Release
+      packages: write     # push the image to ghcr.io
+      id-token: write     # keyless signing: GitHub proves who built it
+      attestations: write # build provenance
+    outputs:
+      image: ghcr.io/${{ github.repository_owner }}/universal-lb
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the changelog needs the full history
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # QEMU + Buildx build the arm64 and armv7 images on an amd64 runner.
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }} # temporary, scoped to this run
+      - uses: sigstore/cosign-installer@v4
+      - uses: anchore/sbom-action/download-syft@v0
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      # "Built by this workflow, from this commit": verifiable with
+      # `gh attestation verify <file> --repo guy-uy/Universal-LB`.
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/checksums.txt
+      - id: digest
+        run: |
+          digest=$(docker buildx imagetools inspect "ghcr.io/${{ github.repository_owner }}/universal-lb:${{ steps.version.outputs.version }}" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/universal-lb
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
+
+  # Pull what was just published, as a user would, and check it works.
+  smoke-test:
+    name: Smoke-test the published image
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: sigstore/cosign-installer@v4
+      - name: Signature is valid and comes from this workflow
+        run: |
+          cosign verify "${{ needs.release.outputs.image }}:${{ needs.release.outputs.version }}" \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/\.github/workflows/release\.yml@refs/tags/v" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+      - name: Image serves traffic and reports healthy
+        env:
+          IMAGE: ${{ needs.release.outputs.image }}:${{ needs.release.outputs.version }}
+        run: scripts/smoke-test.sh "$IMAGE" "${{ needs.release.outputs.version }}"

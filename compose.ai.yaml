@@ -1,0 +1,46 @@
+# Adds a local AI advisor (Ollama) to the demo in compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.ai.yaml up --build
+#
+# The first start downloads the model (about 5 GB). Until it's ready, and
+# whenever the model fails, the rules advisor takes over automatically.
+#
+# Already running Ollama on this computer (outside Docker)? Skip this file and
+# set the AI section of deploy/compose-config.yaml to
+# url: http://host.docker.internal:11434 instead.
+
+services:
+  lb:
+    volumes:
+      # Same path as in compose.yaml, so this file's config replaces that one.
+      - ./deploy/compose-config.ai.yaml:/etc/universal-lb/config.yaml:ro
+    depends_on:
+      - ollama
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-models:/root/.ollama
+    restart: unless-stopped
+    # NVIDIA GPU: uncomment (needs the NVIDIA Container Toolkit; Docker
+    # Desktop on Windows with WSL 2 includes it). Without a GPU the model runs
+    # on the CPU: it works, but slower, hence the long interval in the config.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # Downloads the model once, then exits.
+  ollama-pull:
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "gemma4:e4b-it-qat"]
+    depends_on: [ollama]
+    restart: on-failure
+
+volumes:
+  ollama-models:

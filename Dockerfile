@@ -1,0 +1,53 @@
+# syntax=docker/dockerfile:1
+#
+# Builds the load balancer image from source:
+#
+#   docker build -t universal-lb .
+#   docker run --rm -p 8080:8080 -e ULB_BACKENDS=http://host.docker.internal:9001 \
+#     -e ULB_ADMIN_TOKEN=$(openssl rand -hex 24) universal-lb
+#
+# Releases don't use this file: GoReleaser builds the binaries once and
+# build/release.Dockerfile only copies them in (see docs/deployment.md).
+
+# ---- Stage 1: compile ----------------------------------------------------
+# --platform=$BUILDPLATFORM runs the Go compiler natively on the build machine
+# and cross-compiles to the target (GOOS/GOARCH): much faster than emulating
+# an ARM CPU to build an ARM image.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+WORKDIR /src
+
+# Dependencies first: this layer is cached until go.mod/go.sum change, so
+# editing code doesn't re-download modules.
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+COPY . .
+ARG TARGETOS TARGETARCH VERSION=dev
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    export CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH && \
+    go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /out/lb ./cmd/lb && \
+    go build -trimpath -ldflags="-s -w" -o /out/testbackend ./cmd/testbackend
+
+# ---- Optional: a fake backend for demos and tests ------------------------
+#   docker build --target demo-backend -t ulb-demo-backend .
+FROM gcr.io/distroless/static-debian13:nonroot AS demo-backend
+COPY --from=build /out/testbackend /usr/local/bin/testbackend
+ENTRYPOINT ["/usr/local/bin/testbackend"]
+
+# ---- Stage 2: the image you run (the default target) ---------------------
+# distroless/static: no shell, no package manager, no curl. Only our binary,
+# CA certificates and timezone data (about 2 MB). Fewer programs inside means
+# less for an attacker to use. ":nonroot" runs as user 65532, not root.
+FROM gcr.io/distroless/static-debian13:nonroot
+COPY --from=build /out/lb /usr/local/bin/lb
+COPY deploy/config.docker.yaml /etc/universal-lb/config.yaml
+ENV ULB_CONFIG=/etc/universal-lb/config.yaml
+# Created owned by the nonroot user: the AI feedback dataset is written here.
+# Mount a volume on it to keep the data when the container is replaced.
+WORKDIR /var/lib/universal-lb
+EXPOSE 8080 9090
+# No curl in the image, so the binary checks itself.
+HEALTHCHECK --interval=15s --timeout=4s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/lb", "-healthcheck"]
+ENTRYPOINT ["/usr/local/bin/lb"]

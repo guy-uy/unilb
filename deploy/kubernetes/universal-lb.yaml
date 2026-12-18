@@ -1,0 +1,124 @@
+# Universal Load Balancer on Kubernetes.
+#
+#   kubectl create namespace universal-lb
+#   kubectl -n universal-lb create secret generic universal-lb \
+#     --from-literal=admin-token="$(openssl rand -hex 24)"
+#   # edit the backends in the ConfigMap below, then:
+#   kubectl -n universal-lb apply -f universal-lb.yaml
+#   kubectl -n universal-lb port-forward deploy/universal-lb 9090   # dashboard on localhost:9090
+#
+# One replica: the control plane keeps its state (pending suggestions,
+# history) in memory, so two replicas would each make their own decisions.
+# A single Go replica handles thousands of requests per second.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: universal-lb
+data:
+  config.yaml: |
+    listen: ":8080"
+    algorithm: weighted_round_robin
+    backends:
+      - name: web-1
+        url: http://web-1.default.svc.cluster.local:80
+      - name: web-2
+        url: http://web-2.default.svc.cluster.local:80
+    admin:
+      listen: ":9090"
+    log:
+      format: json
+    control:
+      mode: suggest
+      advisor: rules
+      feedback_file: /var/lib/universal-lb/feedback.jsonl
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: universal-lb
+  labels: { app: universal-lb }
+spec:
+  replicas: 1
+  strategy:
+    # Start the new version before stopping the old one: no downtime.
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app: universal-lb }
+  template:
+    metadata:
+      labels: { app: universal-lb }
+      annotations:
+        # Changing the config changes this value, which restarts the pod.
+        # (Update it by hand, or let Kustomize/Helm do it.)
+        config-version: "1"
+    spec:
+      automountServiceAccountToken: false # it never talks to the Kubernetes API
+      terminationGracePeriodSeconds: 20   # the LB drains for up to 15 s
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: lb
+          image: ghcr.io/guy-uy/universal-lb:0.1.0 # pin a version; never :latest in production
+          args: ["-config", "/etc/universal-lb/config.yaml"]
+          env:
+            - name: ULB_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef: { name: universal-lb, key: admin-token }
+            - name: TZ
+              value: UTC # the zone policy hours are read in
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: admin, containerPort: 9090 }
+          # Liveness: restart the container if the process hangs.
+          livenessProbe:
+            httpGet: { path: /healthz, port: admin }
+            periodSeconds: 10
+            failureThreshold: 3
+          # Readiness: only send traffic here when a backend can take it.
+          readinessProbe:
+            httpGet: { path: /readyz, port: admin }
+            periodSeconds: 5
+            failureThreshold: 2
+          resources:
+            requests: { cpu: 100m, memory: 32Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/universal-lb, readOnly: true }
+            - { name: data, mountPath: /var/lib/universal-lb }
+      volumes:
+        - name: config
+          configMap: { name: universal-lb }
+        # The AI feedback dataset. emptyDir is lost when the pod is replaced:
+        # use a PersistentVolumeClaim to keep it.
+        - name: data
+          emptyDir: {}
+---
+# Traffic: exposed outside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: universal-lb
+spec:
+  type: LoadBalancer
+  selector: { app: universal-lb }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+# Admin API + dashboard: inside the cluster only (use kubectl port-forward).
+apiVersion: v1
+kind: Service
+metadata:
+  name: universal-lb-admin
+spec:
+  type: ClusterIP
+  selector: { app: universal-lb }
+  ports:
+    - { name: admin, port: 9090, targetPort: admin }

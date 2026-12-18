@@ -1,0 +1,12 @@
+# Only what the build needs goes to Docker: smaller, faster, and no secrets
+# or local data end up in an image by accident.
+.git
+.github
+bin
+dist
+data
+docs
+*.exe
+*.log
+.env
+**/.env
