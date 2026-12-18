@@ -37,7 +37,7 @@ func (lc *LeastConnections) Next(exclude ...*Backend) *Backend {
 	var bestLoad float64
 	for i := range candidates {
 		b := candidates[(start+i)%len(candidates)]
-		weight := b.Weight()
+		weight := b.EffectiveWeight() // weight x scale
 		if weight <= 0 {
 			continue // draining
 		}

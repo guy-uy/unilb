@@ -20,6 +20,23 @@ type Config struct {
 	HealthCheck HealthCheck `yaml:"health_check"`
 	Proxy       Proxy       `yaml:"proxy"`
 	Admin       Admin       `yaml:"admin"`
+	Control     Control     `yaml:"control"`
+}
+
+// Control configures the control plane (the part that tunes traffic on its own).
+type Control struct {
+	Mode     string        `yaml:"mode"`      // off | suggest | auto
+	Interval time.Duration `yaml:"interval"`  // how often it looks and decides
+	MinScale int           `yaml:"min_scale"` // lowest % it may turn a backend down to
+	Cooldown time.Duration `yaml:"cooldown"`  // wait this long before changing the same backend again
+	Rules    Rules         `yaml:"rules"`
+}
+
+// Rules tunes the rule-based advisor.
+type Rules struct {
+	MinSamples   int64   `yaml:"min_samples"`   // requests needed before judging a backend
+	SlowRatio    float64 `yaml:"slow_ratio"`    // "slow" = this many times slower than the others
+	RecoverRatio float64 `yaml:"recover_ratio"` // "normal" = within this many times the others
 }
 
 // Admin is the control panel API: see live stats and change weights
@@ -93,6 +110,28 @@ func (c *Config) applyDefaults() {
 	if c.Listen == "" {
 		c.Listen = ":8080"
 	}
+	ctl := &c.Control
+	if ctl.Mode == "" {
+		ctl.Mode = "suggest" // safe default: a human approves every change
+	}
+	if ctl.Interval == 0 {
+		ctl.Interval = 10 * time.Second
+	}
+	if ctl.MinScale == 0 {
+		ctl.MinScale = 10
+	}
+	if ctl.Cooldown == 0 {
+		ctl.Cooldown = 30 * time.Second
+	}
+	if ctl.Rules.MinSamples == 0 {
+		ctl.Rules.MinSamples = 10
+	}
+	if ctl.Rules.SlowRatio == 0 {
+		ctl.Rules.SlowRatio = 3
+	}
+	if ctl.Rules.RecoverRatio == 0 {
+		ctl.Rules.RecoverRatio = 1.5
+	}
 	if c.Admin.Listen == "" {
 		c.Admin.Listen = "127.0.0.1:9090"
 	}
@@ -149,6 +188,18 @@ func (c *Config) validate() error {
 	}
 	if c.Proxy.MaxAttempts < 1 {
 		return errors.New("proxy.max_attempts must be at least 1")
+	}
+	ctl := c.Control
+	switch ctl.Mode {
+	case "off", "suggest", "auto":
+	default:
+		return fmt.Errorf("control.mode must be off, suggest or auto, got %q", ctl.Mode)
+	}
+	if ctl.MinScale < 1 || ctl.MinScale > 100 {
+		return errors.New("control.min_scale must be between 1 and 100")
+	}
+	if ctl.Rules.RecoverRatio < 1 || ctl.Rules.SlowRatio <= ctl.Rules.RecoverRatio {
+		return errors.New("control.rules: need 1 <= recover_ratio < slow_ratio")
 	}
 	if c.HealthCheck.Timeout >= c.HealthCheck.Interval {
 		return errors.New("health_check.timeout must be shorter than health_check.interval")

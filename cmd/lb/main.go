@@ -18,6 +18,7 @@ import (
 	"universal-lb/internal/admin"
 	"universal-lb/internal/balancer"
 	"universal-lb/internal/config"
+	"universal-lb/internal/control"
 	"universal-lb/internal/health"
 	"universal-lb/internal/proxy"
 )
@@ -74,10 +75,27 @@ func main() {
 		}
 	}()
 
-	// 6. The admin API (control panel) on its own port.
+	// 6. The control plane: looks at the stats every few seconds and
+	// suggests (or makes) traffic adjustments.
+	mode, _ := control.ParseMode(cfg.Control.Mode) // already validated in config.Load
+	advisor := control.Rules{
+		MinSamples:   cfg.Control.Rules.MinSamples,
+		SlowRatio:    cfg.Control.Rules.SlowRatio,
+		RecoverRatio: cfg.Control.Rules.RecoverRatio,
+	}
+	ctrl := control.New(backends, advisor, control.Settings{
+		Mode:     mode,
+		Interval: cfg.Control.Interval,
+		MinScale: cfg.Control.MinScale,
+		Cooldown: cfg.Control.Cooldown,
+	})
+	go ctrl.Run(ctx)
+	log.Printf("control plane: mode=%s advisor=%s every %s", mode, advisor.Name(), cfg.Control.Interval)
+
+	// 7. The admin API (control panel) on its own port.
 	adminServer := &http.Server{
 		Addr:              cfg.Admin.Listen,
-		Handler:           admin.NewHandler(backends),
+		Handler:           admin.NewHandler(backends, ctrl),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -87,7 +105,7 @@ func main() {
 		}
 	}()
 
-	// 7. Wait here until Ctrl+C, then shut down gracefully:
+	// 8. Wait here until Ctrl+C, then shut down gracefully:
 	// stop accepting new requests but let in-flight ones finish (up to 10s).
 	<-ctx.Done()
 	log.Println("shutting down...")

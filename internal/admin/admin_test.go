@@ -7,14 +7,67 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"universal-lb/internal/balancer"
+	"universal-lb/internal/control"
 )
 
 func setup() ([]*balancer.Backend, http.Handler) {
+	backends, h, _ := setupWithControl()
+	return backends, h
+}
+
+func setupWithControl() ([]*balancer.Backend, http.Handler, *control.Controller) {
 	u, _ := url.Parse("http://localhost:9001")
 	backends := []*balancer.Backend{balancer.NewBackend("server-1", u, 3)}
-	return backends, NewHandler(backends)
+	ctrl := control.New(backends, control.Rules{}, control.Settings{Mode: control.ModeSuggest, Interval: time.Second, MinScale: 10})
+	return backends, NewHandler(backends, ctrl), ctrl
+}
+
+func TestLockResetsScale(t *testing.T) {
+	backends, h := setup()
+	backends[0].SetScale(30)
+
+	if rec := do(h, "PUT", "/backends/server-1/lock", `{"locked": true}`); rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if !backends[0].Locked() || backends[0].Scale() != 100 {
+		t.Errorf("locked=%v scale=%d, want true/100", backends[0].Locked(), backends[0].Scale())
+	}
+	if rec := do(h, "PUT", "/backends/server-1/lock", `{}`); rec.Code != 400 {
+		t.Errorf("missing field: status %d, want 400", rec.Code)
+	}
+}
+
+func TestControlMode(t *testing.T) {
+	_, h, ctrl := setupWithControl()
+
+	if rec := do(h, "PUT", "/control/mode", `{"mode": "auto"}`); rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if ctrl.Status().Mode != control.ModeAuto {
+		t.Errorf("mode = %s, want auto", ctrl.Status().Mode)
+	}
+	if rec := do(h, "PUT", "/control/mode", `{"mode": "yolo"}`); rec.Code != 400 {
+		t.Errorf("bad mode: status %d, want 400", rec.Code)
+	}
+
+	rec := do(h, "GET", "/control", "")
+	var st control.Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || st.Mode != control.ModeAuto || st.Advisor != "rules" {
+		t.Errorf("GET /control = %s (err %v)", rec.Body, err)
+	}
+}
+
+func TestApproveUnknownSuggestion(t *testing.T) {
+	_, h := setup()
+	if rec := do(h, "POST", "/control/suggestions/99/approve", ""); rec.Code != http.StatusConflict {
+		t.Errorf("status %d, want 409", rec.Code)
+	}
+	if rec := do(h, "POST", "/control/suggestions/abc/approve", ""); rec.Code != 400 {
+		t.Errorf("status %d, want 400", rec.Code)
+	}
 }
 
 func do(h http.Handler, method, path, body string) *httptest.ResponseRecorder {

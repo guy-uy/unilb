@@ -117,7 +117,7 @@ func (w *WeightedRoundRobin) Next(exclude ...*Backend) *Backend {
 	var best *Backend
 	total := 0
 	for _, b := range available(w.backends, exclude) {
-		weight := b.Weight()
+		weight := b.EffectiveWeight() // weight x scale
 		if weight <= 0 {
 			continue // weight 0 = draining, gets no new traffic
 		}
