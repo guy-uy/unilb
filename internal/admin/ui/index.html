@@ -4,99 +4,121 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>UniLB</title>
+  <script src="theme.js"></script>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="12" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M8 12h8.5M7.5 10.5 16.7 6M7.5 13.5l9.2 4.5"/></svg>
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><path d="M10 16c6 0 6-7 12-7M10 16h12M10 16c6 0 6 7 12 7"/><circle cx="9" cy="16" r="3.2"/></svg>
       <span>UniLB</span>
     </div>
     <div id="overall" class="status-pill" role="status"></div>
-    <div class="mode" role="radiogroup" aria-label="Control mode">
-      <span class="mode-label">AI control</span>
-      <div class="segmented" id="mode">
-        <button data-mode="off" role="radio">Off</button>
-        <button data-mode="suggest" role="radio">Suggest</button>
-        <button data-mode="auto" role="radio">Auto</button>
+    <div class="topbar-end">
+      <div class="mode">
+        <span class="mode-label" id="mode-label">AI</span>
+        <div class="segmented" id="mode" role="radiogroup" aria-labelledby="mode-label">
+          <button data-mode="off" role="radio" title="Traffic follows your weights only">Off</button>
+          <button data-mode="suggest" role="radio" title="The AI proposes, you approve">Suggest</button>
+          <button data-mode="auto" role="radio" title="The AI applies changes within the guardrails">Auto</button>
+        </div>
       </div>
+      <button class="icon-btn" id="settings-btn" popovertarget="settings" aria-label="Settings" title="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
     </div>
   </header>
 
-  <section class="kpis" aria-label="Summary">
-    <div class="kpi"><span class="kpi-label">Requests / s</span><span class="kpi-value" id="kpi-rps">–</span></div>
-    <div class="kpi"><span class="kpi-label">Avg latency</span><span class="kpi-value" id="kpi-lat">–</span></div>
-    <div class="kpi"><span class="kpi-label">Error rate</span><span class="kpi-value" id="kpi-err">–</span></div>
-    <div class="kpi"><span class="kpi-label">Healthy backends</span><span class="kpi-value" id="kpi-healthy">–</span></div>
-  </section>
+  <main>
+    <!-- The stage: live traffic from clients, through UniLB, to every backend. -->
+    <section class="stage" aria-label="Traffic flow">
+      <div class="stage-head">
+        <dl class="stats">
+          <div><dt>Requests</dt><dd><span id="kpi-rps">–</span><small>/s</small></dd></div>
+          <div><dt>Latency</dt><dd id="kpi-lat">–</dd></div>
+          <div><dt>Errors</dt><dd id="kpi-err">–</dd></div>
+          <div><dt>Healthy</dt><dd id="kpi-healthy">–</dd></div>
+        </dl>
+        <p class="legend" aria-hidden="true"><span class="legend-band"></span>width = share of traffic<span class="legend-dot"></span>dots = live requests</p>
+      </div>
+      <div class="canvas" id="canvas">
+        <svg id="map" role="img" aria-label="Traffic flow from clients through UniLB to the backends"></svg>
+        <canvas id="particles" aria-hidden="true"></canvas>
+        <div id="inbox" class="inbox" aria-live="polite"></div>
+      </div>
+    </section>
 
-  <main class="layout">
-    <div class="col-main">
-      <section class="card">
-        <div class="card-head">
-          <h2>Network</h2>
-          <span class="hint">Line thickness = share of traffic · moving dots = live requests</span>
-        </div>
-        <svg id="map" class="map" role="img" aria-label="Network map of the load balancer and its backends"></svg>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>Backends</h2>
-          <span class="hint">Weight and lock are yours; the AI can only turn a backend down from your weight</span>
+    <div class="below">
+      <section class="panel" aria-labelledby="backends-title">
+        <div class="panel-head">
+          <h2 id="backends-title">Backends</h2>
+          <span class="hint">Weight and lock are yours. The AI can only turn a backend down from your weight.</span>
         </div>
         <div class="table-wrap">
           <table class="backends">
             <thead>
               <tr>
-                <th>Backend</th><th>Traffic share</th><th>Latency (last 60s)</th>
-                <th class="num">Load</th><th>Weight</th><th>Lock</th>
+                <th>Backend</th><th>Share</th><th>Latency, 1 min</th>
+                <th class="num">Load</th><th>Weight</th><th><span title="Locked backends are never touched by the AI">Lock</span></th>
               </tr>
             </thead>
             <tbody id="rows"></tbody>
           </table>
         </div>
       </section>
-    </div>
 
-    <aside class="col-side">
-      <section class="card">
-        <div class="card-head">
-          <h2>AI advisor</h2>
+      <section class="panel" aria-labelledby="advisor-title">
+        <div class="panel-head">
+          <h2 id="advisor-title">AI advisor</h2>
           <span class="hint" id="advisor-meta"></span>
         </div>
         <p class="advisor-name" id="advisor-name">–</p>
-        <p class="advisor-error" id="advisor-error" hidden></p>
+        <p class="error-text" id="advisor-error" hidden></p>
 
-        <h3>Suggestions</h3>
-        <div id="pending" class="pending"></div>
-
-        <h3>Policy <span class="hint">plain English, optional</span></h3>
         <form id="policy-form" class="policy">
-          <textarea id="policy" aria-label="AI policy, in plain English" rows="3" maxlength="2000" placeholder="e.g. Home machines are overflow only: between 23:00 and 07:00 keep them at low traffic."></textarea>
+          <label for="policy">Policy <span class="hint">plain English, optional</span></label>
+          <textarea id="policy" rows="3" maxlength="2000" placeholder="e.g. old-laptop is overflow only: keep it low between 09:00 and 18:00."></textarea>
           <div class="policy-actions">
             <span class="hint" id="policy-state"></span>
             <button type="submit" id="policy-save" class="btn" disabled>Save policy</button>
           </div>
         </form>
-      </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Activity</h2>
-          <span class="hint">changes and blocked suggestions</span>
-        </div>
+        <h3>Activity</h3>
         <ol id="activity" class="activity"></ol>
       </section>
-    </aside>
+    </div>
   </main>
+
+  <!-- Settings: a light-dismiss popover (click outside or press Esc to close). -->
+  <div id="settings" class="settings" popover aria-labelledby="settings-title">
+    <h2 id="settings-title">Settings</h2>
+    <div class="setting">
+      <span class="setting-label" id="theme-label">Theme</span>
+      <div class="segmented" id="theme" role="radiogroup" aria-labelledby="theme-label">
+        <button role="radio" data-theme="system">System</button>
+        <button role="radio" data-theme="light">Light</button>
+        <button role="radio" data-theme="dark">Dark</button>
+      </div>
+    </div>
+    <div class="setting">
+      <span class="setting-label" id="motion-label">Animate traffic<span class="hint">moving dots on the flow</span></span>
+      <button class="switch" id="motion" role="switch" aria-checked="true" aria-labelledby="motion-label"></button>
+    </div>
+    <div class="setting" id="session-row" hidden>
+      <span class="setting-label">Admin session<span class="hint">the token is forgotten when this tab closes</span></span>
+      <button class="btn" id="forget-token">Lock now</button>
+    </div>
+    <p class="settings-foot hint" id="version"></p>
+  </div>
 
   <dialog id="login" aria-labelledby="login-title">
     <form id="login-form">
       <h2 id="login-title">Admin token</h2>
       <p class="hint">This load balancer is protected. Paste the token from its <code>UNILB_ADMIN_TOKEN</code> setting.</p>
       <input id="token" type="password" autocomplete="current-password" aria-label="Admin token" required minlength="16">
-      <p class="advisor-error" id="login-error" hidden>That token was refused.</p>
+      <p class="error-text" id="login-error" hidden>That token was refused.</p>
       <button class="btn primary" type="submit">Unlock</button>
     </form>
   </dialog>

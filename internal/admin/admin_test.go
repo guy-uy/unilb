@@ -210,7 +210,7 @@ func TestToken(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	for _, p := range []string{"/", "/app.js", "/healthz", "/readyz"} {
+	for _, p := range []string{"/", "/app.js", "/style.css", "/theme.js", "/favicon.svg", "/healthz", "/readyz"} {
 		if code := call("GET", p, ""); code != 200 {
 			t.Errorf("public %s: %d, want 200 without a token", p, code)
 		}
