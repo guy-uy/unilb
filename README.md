@@ -6,6 +6,8 @@ A lightweight HTTP load balancer written in Go, growing into an **AI-assisted** 
 
 > Status: round robin, weighted round robin and least-connections; active and passive health checks; safe retries; live per-backend stats; a control plane with off / suggest / auto modes, a fact-checking verifier and guardrails, driven by rules or a local AI model (Ollama) that also follows plain-English policies; an admin API and a web dashboard; CI on every push.
 
+![Dashboard: network map, backends, and an AI suggestion driven by a plain-English policy](docs/dashboard.jpg)
+
 ## Architecture
 
 ```
@@ -102,24 +104,32 @@ Every suggestion passes **guardrails** first, whoever made it:
 The advisor can be a local model running in [Ollama](https://ollama.com): free, and nothing leaves the machine.
 
 ```
-ollama pull llama3.2
+ollama pull gemma4:e4b-it-qat
 ```
 
 ```yaml
 control:
   advisor: ollama
+  policy: "Home machines are overflow only: between 23:00 and 07:00 keep them at low traffic."
   ollama:
-    model: llama3.2   # any pulled model; bigger = smarter but slower
-    effort: low       # low: answer directly | medium: think first | high: think + see recent history
-    timeout: 7s       # must be shorter than control.interval
-    fallback: rules   # used when the model fails, is too slow, or answers nonsense
+    model: gemma4:e4b-it-qat  # best in our benchmark; lighter: qwen3:4b-instruct-2507-q4_K_M
+    effort: low               # low: answer directly | medium: think first | high: think + recent history
+    timeout: 7s               # must be shorter than control.interval
+    fallback: rules           # used when the model fails, is too slow, or answers nonsense
 ```
 
-Each load balancer has its own config, so each can use a different model and effort. `medium` and `high` need a model that supports thinking (e.g. `qwen3`); the load balancer checks this at startup and warns you.
+The model picks **decrease / increase / hold** for each backend and explains why; the code turns that into a scale step, `Verify` vetoes anything that contradicts the numbers, and the guardrails and mode apply as for the rules. What the model adds over the rules is the **policy**: plain-English instructions about platforms, named machines and time windows.
 
-How it works: every tick, the observation (with pre-computed `latency_vs_others` and `latency_trend`, since small models are bad at arithmetic) is sent to `/api/chat` with a JSON schema (structured output) and an answer-length cap (small models sometimes write endlessly). Suggestions for unknown backends, duplicates and no-op changes are dropped, then the controller's guardrails apply. The history records which advisor made each decision; the model can't fake that field.
+The model was chosen by measurement, not guesswork: `cmd/advisor-eval` scores advisors on 31 labeled scenarios (numeric and policy), raw and after verification. Full method and results: [docs/ai-advisor.md](docs/ai-advisor.md).
 
-Note: small models like llama3.2 (3B) follow the format reliably but their judgement is shaky. Keep `mode: suggest` until you trust the model you use.
+| advisor | accuracy | policies | harmful, after verification | time per decision |
+|---|---|---|---|---|
+| rules | 94.7% (100% on numbers) | 83.3% | 2.1% | instant |
+| **gemma4:e4b-it-qat** (default) | **96.8%** | **93.3%** | **0.0%** | ~1.9 s |
+| qwen3:4b-instruct (lighter) | 93.3% | 90.0% | 2.5% | ~1.5 s |
+| llama3.2 3B (not recommended) | 73.4% | 80.0% | 3.2% | ~1.2 s |
+
+Each load balancer has its own config, so each can use a different model and effort. `medium` and `high` need a model that supports thinking; they are much slower and are only worth it with a long `interval`. Keep `mode: suggest` until you trust the model: every approval or rejection you make is saved to `control.feedback_file`, a dataset of your own judgement for evaluating (or later fine-tuning) the model.
 
 ## Test
 

@@ -80,13 +80,13 @@ function record(backends) {
 }
 function recent(name) {
   const list = state.samples.get(name) || [];
-  if (list.length < 2) return { rps: 0, errorRate: 0, requests: 0 };
+  if (list.length < 2) return { rps: 0, errorRate: 0, requests: 0, ready: false };
   const last = list[list.length - 1];
   const first = list[Math.max(0, list.length - 1 - WINDOW)];
   const secs = (last.t - first.t) / 1000 || 1;
   const reqs = last.requests - first.requests;
   const fails = last.failures - first.failures;
-  return { rps: reqs / secs, errorRate: reqs > 0 ? fails / reqs : 0, requests: reqs };
+  return { rps: reqs / secs, errorRate: reqs > 0 ? fails / reqs : 0, requests: reqs, ready: true };
 }
 function median(xs) {
   if (!xs.length) return 0;
@@ -129,9 +129,10 @@ function renderSummary() {
     latWeighted += r.rps * b.stats.avg_latency_ms;
   }
   const healthy = bs.filter((b) => b.healthy).length;
-  $("kpi-rps").textContent = fmtRate(rps);
-  $("kpi-lat").textContent = rps > 0 ? fmtMs(latWeighted / rps) : "–";
-  $("kpi-err").textContent = reqs > 0 ? ((fails / reqs) * 100).toFixed(1) + "%" : "0%";
+  const ready = bs.length > 0 && recent(bs[0].name).ready; // rates need two samples
+  setText($("kpi-rps"), ready ? fmtRate(rps) : "–");
+  setText($("kpi-lat"), rps > 0 ? fmtMs(latWeighted / rps) : "–");
+  setText($("kpi-err"), reqs > 0 ? ((fails / reqs) * 100).toFixed(1) + "%" : ready ? "0%" : "–");
   $("kpi-healthy").textContent = `${healthy} / ${bs.length}`;
 
   const statuses = bs.map(statusOf);
@@ -224,11 +225,13 @@ function renderMap() {
     setAttr(r.dot, "fill", statusColor[st.level]);
     setText(r.name, b.name + (b.locked ? "  🔒" : ""));
     const lat = b.stats.avg_latency_ms > 0 ? fmtMs(b.stats.avg_latency_ms) : "no data";
-    setText(r.sub, [st.label, b.platform, lat, `${fmtRate(rate)} req/s`].filter(Boolean).join(" · "));
+    const rateText = recent(b.name).ready ? `${fmtRate(rate)} req/s` : null;
+    setText(r.sub, [st.label, b.platform, lat, rateText].filter(Boolean).join(" · "));
     setAttr(r.g, "class", "node" + (state.selected === b.name ? " selected" : ""));
     setAttr(r.g, "aria-label", `${b.name}: ${st.label}, ${share.toFixed(0)}% of traffic`);
   }
-  setText(mapRefs.lbRate, `${fmtRate(total)} req/s`);
+  const ready = state.backends.length > 0 && recent(state.backends[0].name).ready;
+  setText(mapRefs.lbRate, ready ? `${fmtRate(total)} req/s` : "measuring…");
 }
 
 // ---------- backends table ----------
@@ -334,8 +337,8 @@ function renderTable() {
     r.scale.hidden = b.scale >= 100;
     updateSparkline(r.spark, b.name);
     setText(r.latency, b.stats.avg_latency_ms > 0 ? fmtMs(b.stats.avg_latency_ms) : "–");
-    setText(r.rate, fmtRate(rate.rps) + "/s");
-    setText(r.errors, rate.requests ? (rate.errorRate * 100).toFixed(1) + "% err" : "no traffic");
+    setText(r.rate, rate.ready ? fmtRate(rate.rps) + "/s" : "–");
+    setText(r.errors, rate.requests ? (rate.errorRate * 100).toFixed(1) + "% err" : rate.ready ? "no traffic" : "");
     setText(r.weight, String(b.weight));
     setAttr(r.lock, "aria-checked", b.locked);
     setAttr(r.lock, "title", b.locked ? "Locked: the AI won't touch it" : "Lock: keep the AI's hands off");
