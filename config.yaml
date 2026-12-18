@@ -27,7 +27,7 @@ backends:
     url: http://localhost:9003
     weight: 1
     platform: home
-    notes: "old desktop at home, shared with family"
+    notes: "spare desktop, also used as a workstation during the day"
 
 health_check:
   path: /health            # URL the LB calls on each backend
