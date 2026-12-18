@@ -35,6 +35,7 @@ func main() {
 		timeout   = flag.Duration("timeout", 90*time.Second, "time limit per model call")
 		out       = flag.String("out", "", "write every outcome as JSON to this file")
 		only      = flag.String("kind", "", "only run scenarios of this kind (numeric or policy)")
+		promptF   = flag.String("prompt", "", "file with a system prompt to try instead of the built-in one")
 	)
 	flag.Parse()
 	log.SetFlags(0)
@@ -46,13 +47,21 @@ func main() {
 	if *only != "" {
 		all = slices.DeleteFunc(all, func(s control.Scenario) bool { return s.Kind != *only })
 	}
+	var prompt string
+	if *promptF != "" {
+		data, err := os.ReadFile(*promptF)
+		if err != nil {
+			log.Fatal(err)
+		}
+		prompt = string(data)
+	}
 	th := control.Thresholds{MinSamples: 10, SlowRatio: 3, RecoverRatio: 1.5, MaxErrorRate: 0.2, ProbeAfter: time.Minute}
 
 	var reports []report
 	details := map[string][]result{}
 	for _, spec := range strings.Split(*advisors, ",") {
 		spec = strings.TrimSpace(spec)
-		mk, err := factory(spec, *ollamaURL, *timeout, th)
+		mk, err := factory(spec, *ollamaURL, *timeout, th, prompt)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -97,7 +106,7 @@ func main() {
 }
 
 // factory returns a function making a fresh advisor for the given spec.
-func factory(spec, url string, timeout time.Duration, th control.Thresholds) (func() control.Advisor, error) {
+func factory(spec, url string, timeout time.Duration, th control.Thresholds, prompt string) (func() control.Advisor, error) {
 	if spec == "rules" {
 		return func() control.Advisor { return control.Rules{Thresholds: th} }, nil
 	}
@@ -118,7 +127,11 @@ func factory(spec, url string, timeout time.Duration, th control.Thresholds) (fu
 	if err := warm.Check(context.Background()); err != nil {
 		return nil, fmt.Errorf("%s: %w", spec, err)
 	}
-	return func() control.Advisor { return control.NewOllama(url, model, effort, timeout) }, nil
+	return func() control.Advisor {
+		o := control.NewOllama(url, model, effort, timeout)
+		o.Prompt = prompt
+		return o
+	}, nil
 }
 
 type result struct {

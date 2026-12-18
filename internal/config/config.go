@@ -153,7 +153,7 @@ func (c *Config) applyDefaults() {
 		ctl.Ollama.URL = "http://127.0.0.1:11434"
 	}
 	if ctl.Ollama.Model == "" {
-		ctl.Ollama.Model = "llama3.2"
+		ctl.Ollama.Model = "gemma4:e4b-it-qat" // best in our benchmark: docs/ai-advisor.md
 	}
 	if ctl.Ollama.Effort == "" {
 		ctl.Ollama.Effort = "low"

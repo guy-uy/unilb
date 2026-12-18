@@ -69,8 +69,9 @@ control:
 
   ollama:
     url: http://127.0.0.1:11434
-    model: llama3.2        # any model you've pulled; see docs/ai-advisor.md for benchmark results
-    effort: low            # low: answer directly (any model)
+    model: gemma4:e4b-it-qat  # best in our benchmark (docs/ai-advisor.md); needs ~6 GB of GPU memory
+                              # lighter: qwen3:4b-instruct-2507-q4_K_M (~3 GB). Avoid 3B models like llama3.2.
+    effort: low            # low: answer directly (any model) - recommended
                            # medium: think first (needs a thinking model, e.g. qwen3)
                            # high: think + look at the last few observations too
     timeout: 7s            # max wait for one answer (must be < interval)

@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -42,9 +43,13 @@ func ParseEffort(s string) (Effort, error) {
 // (https://ollama.com). It's free and private: nothing leaves your machine.
 type Ollama struct {
 	URL     string        // where Ollama listens, usually http://127.0.0.1:11434
-	Model   string        // e.g. "llama3.2", "qwen3:4b"
+	Model   string        // e.g. "gemma4:e4b-it-qat", "qwen3:4b-instruct-2507-q4_K_M"
 	Effort  Effort        // low / medium / high
 	Timeout time.Duration // give up on one answer after this long
+
+	// Prompt replaces the built-in system prompt when set (used by
+	// cmd/advisor-eval to compare prompt versions without recompiling).
+	Prompt string
 
 	client  *http.Client
 	history []promptInput // past observations, used at high effort
@@ -67,9 +72,12 @@ func NewOllama(url, model string, effort Effort, timeout time.Duration) *Ollama 
 // Name identifies the advisor in the admin API, e.g. "ollama:llama3.2 (low effort)".
 func (o *Ollama) Name() string { return fmt.Sprintf("ollama:%s (%s effort)", o.Model, o.Effort) }
 
-// systemPrompt tells the model what its job is. It was tuned against the
-// scenarios in testdata/scenarios.json with cmd/advisor-eval: small models
-// need a fixed menu of actions, concrete thresholds, and one worked example.
+// systemPrompt tells the model what its job is. It was chosen by measuring
+// several versions on testdata/scenarios.json with cmd/advisor-eval (see
+// docs/ai-advisor.md). Lessons: small models do best with a SHORT list of
+// concrete rules, a fixed menu of actions, worked examples (including the
+// tricky "time window past midnight" case) and writing the reason before
+// the action. A longer, stricter checklist made them worse, not better.
 const systemPrompt = `You manage traffic for an HTTP load balancer. Every few seconds you get the
 state of each backend server. For EACH backend choose exactly one action:
 - "decrease": give it less traffic
@@ -77,43 +85,34 @@ state of each backend server. For EACH backend choose exactly one action:
 - "hold": change nothing (the safe default)
 
 The numbers are already computed for you:
-- latency_vs_others: its latency divided by the other backends' typical latency (1.0 = as fast as the others).
+- latency_vs_others: its latency divided by the other backends' typical latency.
+  1.0 = as fast as the others. Above 3 = slow. 1.5 or less = normal.
 - latency_trend: "falling" means it is getting faster (recovering).
-- error_rate: share of its requests that failed (0.2 = 20%).
+- error_rate: share of its requests that failed (0.2 = 20%). 0.2 or more = failing.
 - enough_data: false means too few requests to judge its speed.
-- scale: its current traffic level in % (100 = full).
-- seconds_since_change: seconds since its scale last changed (-1 = never).
+- scale: its current traffic level in % (100 = full). seconds_since_change: -1 = never changed.
 
-For each backend, go through this checklist in order and use the FIRST rule that matches:
-1. status is "locked" or "down" -> hold. Always, no exceptions.
-2. error_rate is 0.2 or more and enough_data is true -> decrease.
-3. enough_data is false -> hold, EXCEPT increase when scale is below 100 AND
-   (seconds_since_change is -1 or 60 or more).
-4. The policy (if any) applies to this backend right now -> do what the policy asks, with two limits:
-   never increase a backend with latency_vs_others above 3, and never decrease a backend the
-   policy says must keep its traffic.
-5. latency_vs_others is above 3 -> decrease if latency_trend is "rising", "stable" or "unknown";
-   hold if it is "falling" (it is recovering: do NOT increase it yet).
-6. latency_vs_others is 1.5 or less and scale is below 100 -> increase.
-7. Otherwise -> hold. (Between 1.5 and 3 is "a bit slower": hold. At scale 100 you can't increase.)
+Decide like this:
+1. status "locked" or "down": hold.
+2. error_rate 0.2 or more (with enough_data): decrease.
+3. enough_data false: hold. Exception: if scale is below 100 and seconds_since_change is -1 or
+   at least 60, increase (it needs traffic to be re-tested).
+4. latency_vs_others above 3: decrease, unless latency_trend is "falling" (then hold, it is recovering).
+5. latency_vs_others 1.5 or less and scale below 100: increase.
+6. Anything else: hold. Never increase a backend at scale 100.
+7. If a policy is given, follow it as well: it can justify decreasing a backend that performs fine
+   (for example because of its platform, its notes or the local_time), but never increasing a slow
+   or failing one. Check the hours carefully: 23:00-07:00 contains 23:40 and 02:15 but not 14:10;
+   09:00-18:00 contains 10:30 but not 20:15. Outside its hours, that part of the policy does not apply.
 
-Policies and time: a policy may name hours, like "between 23:00 and 07:00" or "09:00-18:00 on
-weekdays". Compare local_time with those hours carefully; outside them, that part of the policy
-does not apply. A range like 23:00-07:00 wraps past midnight: 23:40 and 02:15 are inside it,
-14:10 and 20:00 are not. 09:00-18:00 contains 10:30 but not 20:15 or 07:45. A policy may mention a backend by name or by platform (cloud, home, friend, lan).
-"Keep it low" or "as little as possible" means decrease; "don't raise it" means hold.
-
-Write the reason FIRST (one short sentence for a human, quoting the numbers or policy you used),
-then the action that follows from it.
+Write the reason first (one short sentence for a human, quoting the numbers you used), then the action.
 
 Example input backends:
 [{"name":"a","status":"ok","scale":100,"enough_data":true,"latency_vs_others":1.0,"latency_trend":"stable","error_rate":0},
- {"name":"b","status":"ok","scale":100,"enough_data":true,"latency_vs_others":8.2,"latency_trend":"stable","error_rate":0},
- {"name":"c","status":"ok","scale":50,"enough_data":true,"latency_vs_others":2.1,"latency_trend":"stable","error_rate":0}]
+ {"name":"b","status":"ok","scale":100,"enough_data":true,"latency_vs_others":8.2,"latency_trend":"stable","error_rate":0}]
 Example answer:
 {"decisions":[{"backend":"a","reason":"Normal speed (1.0x the others), no errors.","action":"hold"},
- {"backend":"b","reason":"8.2x slower than the others and not improving.","action":"decrease"},
- {"backend":"c","reason":"Still 2.1x slower: not recovered enough to raise.","action":"hold"}]}`
+ {"backend":"b","reason":"8.2x slower than the others and not improving.","action":"decrease"}]}`
 
 // responseSchema forces the model to answer in exactly this JSON shape
 // ("structured outputs"). The "enum" limits action to our three words, so
@@ -275,7 +274,7 @@ func (o *Ollama) Decide(ctx context.Context, obs Observation) ([]modelDecision, 
 	req := chatRequest{
 		Model: o.Model,
 		Messages: []chatMessage{
-			{Role: "system", Content: systemPrompt},
+			{Role: "system", Content: cmp.Or(o.Prompt, systemPrompt)},
 			{Role: "user", Content: string(userMsg)},
 		},
 		Stream:    false, // one complete answer, not word by word
@@ -306,7 +305,9 @@ func (o *Ollama) Decide(ctx context.Context, obs Observation) ([]modelDecision, 
 
 // maxTokens is the answer-length cap for one call.
 func (o *Ollama) maxTokens(backends int) int {
-	n := 150 + 100*backends
+	// ~40 tokens per decision normally; the margin covers models that indent
+	// their JSON (whitespace costs tokens too). Runaways still get cut off.
+	n := 200 + 150*backends
 	if o.Effort != EffortLow {
 		n += 2000 // room for the "thinking" part
 	}
