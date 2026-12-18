@@ -19,6 +19,15 @@ type Config struct {
 	Backends    []Backend   `yaml:"backends"`
 	HealthCheck HealthCheck `yaml:"health_check"`
 	Proxy       Proxy       `yaml:"proxy"`
+	Admin       Admin       `yaml:"admin"`
+}
+
+// Admin is the control panel API: see live stats and change weights
+// without restarting. It's on its own port so it can be kept private.
+type Admin struct {
+	// Listen defaults to 127.0.0.1:9090. 127.0.0.1 ("localhost") means only
+	// programs on this same machine can reach it, not the internet.
+	Listen string `yaml:"listen"`
 }
 
 // Backend is one server behind the load balancer.
@@ -84,6 +93,9 @@ func (c *Config) applyDefaults() {
 	if c.Listen == "" {
 		c.Listen = ":8080"
 	}
+	if c.Admin.Listen == "" {
+		c.Admin.Listen = "127.0.0.1:9090"
+	}
 	if c.Algorithm == "" {
 		c.Algorithm = "round_robin"
 	}
@@ -131,9 +143,9 @@ func (c *Config) validate() error {
 		}
 	}
 	switch c.Algorithm {
-	case "round_robin", "weighted_round_robin":
+	case "round_robin", "weighted_round_robin", "least_connections":
 	default:
-		return fmt.Errorf("algorithm must be round_robin or weighted_round_robin, got %q", c.Algorithm)
+		return fmt.Errorf("algorithm must be round_robin, weighted_round_robin or least_connections, got %q", c.Algorithm)
 	}
 	if c.Proxy.MaxAttempts < 1 {
 		return errors.New("proxy.max_attempts must be at least 1")

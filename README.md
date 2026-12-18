@@ -2,7 +2,7 @@
 
 A lightweight HTTP load balancer written in Go, growing into an **AI-assisted** load balancer: a fast, simple data plane routes every request, and a separate control plane (later, an AI model chosen per load balancer) tunes it. The user can always override it.
 
-> Status: **MVP**: round robin, active health checks, YAML config, graceful shutdown.
+> Status: round robin, weighted round robin and least-connections; active and passive health checks; safe retries; live per-backend stats; an admin API to change weights at runtime.
 
 ## Architecture
 
@@ -16,9 +16,10 @@ Client ──▶ proxy (internal/proxy) ──asks──▶ Balancer interface (
 - `cmd/lb`: the load balancer program
 - `cmd/testbackend`: a fake server for local testing
 - `internal/config`: loads and validates `config.yaml`
-- `internal/balancer`: `Backend`, the `Balancer` interface, round robin
-- `internal/health`: active health checks with up/down thresholds
-- `internal/proxy`: forwards requests with `httputil.ReverseProxy`
+- `internal/balancer`: `Backend`, live `Stats`, the `Balancer` interface and the algorithms
+- `internal/health`: active and passive health checks with up/down thresholds
+- `internal/proxy`: forwards requests with `httputil.ReverseProxy`, retries safe requests
+- `internal/admin`: control panel API (stats, weights)
 
 ## Run it locally
 
@@ -44,6 +45,17 @@ curl.exe -i http://localhost:8080/
 
 Stop one backend, and within about 3 health-check intervals the load balancer stops sending it traffic. Restart it and it comes back.
 
+## Admin API
+
+Listens on `127.0.0.1:9090` by default (this machine only).
+
+```
+curl.exe http://127.0.0.1:9090/backends
+curl.exe -X PUT http://127.0.0.1:9090/backends/server-2/weight -d '{\"weight\": 0}'
+```
+
+Setting a weight to 0 drains a backend: it gets no new requests. When its `in_flight` is 0, it's safe to switch off.
+
 ## Test
 
 ```
@@ -53,8 +65,9 @@ go test ./...
 ## Roadmap
 
 1. ✅ MVP: round robin, health checks, config file
-2. Passive health checks and retries, weighted and least-connections algorithms, metrics endpoint
-3. Control plane with rule-based tuning
-4. AI advisor with per-LB model/effort and off / suggest / auto modes
-5. Security levels (none → API key → TLS → mTLS) and a dashboard
-6. Docker image, single-binary releases, multiple LBs
+2. ✅ Passive health checks, safe retries, weighted round robin
+3. ✅ Live stats, least-connections, admin API
+4. Control plane with rule-based tuning
+5. AI advisor with per-LB model/effort and off / suggest / auto modes
+6. Security levels (none → API key → TLS → mTLS) and a dashboard
+7. Docker image, single-binary releases, multiple LBs

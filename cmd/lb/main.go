@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"universal-lb/internal/admin"
 	"universal-lb/internal/balancer"
 	"universal-lb/internal/config"
 	"universal-lb/internal/health"
@@ -73,7 +74,20 @@ func main() {
 		}
 	}()
 
-	// 6. Wait here until Ctrl+C, then shut down gracefully:
+	// 6. The admin API (control panel) on its own port.
+	adminServer := &http.Server{
+		Addr:              cfg.Admin.Listen,
+		Handler:           admin.NewHandler(backends),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		log.Printf("admin API listening on %s", cfg.Admin.Listen)
+		if err := adminServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	// 7. Wait here until Ctrl+C, then shut down gracefully:
 	// stop accepting new requests but let in-flight ones finish (up to 10s).
 	<-ctx.Done()
 	log.Println("shutting down...")
@@ -82,5 +96,6 @@ func main() {
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("shutdown error: %v", err)
 	}
+	adminServer.Shutdown(shutdownCtx)
 	log.Println("bye")
 }

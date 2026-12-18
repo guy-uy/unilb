@@ -25,6 +25,8 @@ func New(algorithm string, backends []*Backend) (Balancer, error) {
 		return NewRoundRobin(backends), nil
 	case "weighted_round_robin":
 		return NewWeightedRoundRobin(backends), nil
+	case "least_connections":
+		return NewLeastConnections(backends), nil
 	default:
 		return nil, fmt.Errorf("unknown algorithm %q", algorithm)
 	}

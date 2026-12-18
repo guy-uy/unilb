@@ -20,6 +20,9 @@ type Backend struct {
 	// It's atomic because later the control plane (the AI) will change it
 	// while requests are being served. 0 means "drain": send no new traffic.
 	weight atomic.Int64
+
+	// Stats holds live numbers about this backend (see stats.go).
+	Stats Stats
 }
 
 // NewBackend creates a backend that starts out healthy.

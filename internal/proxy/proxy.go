@@ -102,7 +102,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		// Tell the client which backend answered. Great for learning and debugging.
 		w.Header().Set("X-Served-By", be.Name)
-		h.proxies[be].ServeHTTP(w, r.WithContext(ctx))
+
+		// Measure the request: count it as "in flight" while it runs,
+		// then record how long it took and whether it failed.
+		h.forward(be, w, r.WithContext(ctx), a)
 
 		if a.err == nil {
 			return // success: the response has been sent to the client
@@ -130,6 +133,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Error(w, "bad gateway", http.StatusBadGateway)
+}
+
+// forward sends one attempt to one backend and records its stats.
+func (h *Handler) forward(be *balancer.Backend, w http.ResponseWriter, r *http.Request, a *attempt) {
+	be.Stats.Start()
+	started := time.Now()
+	// defer makes sure Done runs even if ServeHTTP panics (Go's ReverseProxy
+	// panics on purpose when the client disconnects mid-response). Without it,
+	// the in-flight counter would stay too high forever.
+	defer func() { be.Stats.Done(time.Since(started), a.err != nil) }()
+
+	h.proxies[be].ServeHTTP(w, r)
 }
 
 // retryable reports whether it's safe to send this request to another backend.
