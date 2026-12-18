@@ -9,11 +9,14 @@
 # Releases don't use this file: GoReleaser builds the binaries once and
 # build/release.Dockerfile only copies them in (see docs/deployment.md).
 
+# Base images are pinned by digest (the exact bytes), not just by tag, so
+# nobody can swap them under us. Dependabot proposes digest updates weekly.
+
 # ---- Stage 1: compile ----------------------------------------------------
 # --platform=$BUILDPLATFORM runs the Go compiler natively on the build machine
 # and cross-compiles to the target (GOOS/GOARCH): much faster than emulating
 # an ARM CPU to build an ARM image.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 
 # Dependencies first: this layer is cached until go.mod/go.sum change, so
@@ -31,7 +34,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # ---- Optional: a fake backend for demos and tests ------------------------
 #   docker build --target demo-backend -t ulb-demo-backend .
-FROM gcr.io/distroless/static-debian13:nonroot AS demo-backend
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS demo-backend
 COPY --from=build /out/testbackend /usr/local/bin/testbackend
 ENTRYPOINT ["/usr/local/bin/testbackend"]
 
@@ -39,7 +42,7 @@ ENTRYPOINT ["/usr/local/bin/testbackend"]
 # distroless/static: no shell, no package manager, no curl. Only our binary,
 # CA certificates and timezone data (about 2 MB). Fewer programs inside means
 # less for an attacker to use. ":nonroot" runs as user 65532, not root.
-FROM gcr.io/distroless/static-debian13:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=build /out/lb /usr/local/bin/lb
 COPY deploy/config.docker.yaml /etc/universal-lb/config.yaml
 ENV ULB_CONFIG=/etc/universal-lb/config.yaml
