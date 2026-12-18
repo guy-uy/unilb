@@ -78,13 +78,13 @@ func TestModeSuggestWaitsForApproval(t *testing.T) {
 	if len(p) != 1 || p[0].ToScale != 50 {
 		t.Fatalf("pending = %+v", p)
 	}
-	if _, err := c.Approve(p[0].ID); err != nil {
+	if _, err := c.Approve(p[0].ID, Match{}); err != nil {
 		t.Fatal(err)
 	}
 	if backends[1].Scale() != 50 {
 		t.Errorf("scale = %d after approval, want 50", backends[1].Scale())
 	}
-	if _, err := c.Approve(p[0].ID); err == nil {
+	if _, err := c.Approve(p[0].ID, Match{}); err == nil {
 		t.Error("approving the same suggestion twice should fail")
 	}
 }
@@ -233,13 +233,13 @@ func TestRejectRecordsFeedback(t *testing.T) {
 	if len(p) != 2 {
 		t.Fatalf("pending = %+v", p)
 	}
-	if err := c.Reject(p[0].ID); err != nil {
+	if err := c.Reject(p[0].ID, Match{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Reject(p[0].ID); err == nil {
+	if err := c.Reject(p[0].ID, Match{}); err == nil {
 		t.Error("rejecting twice should fail")
 	}
-	if _, err := c.Approve(p[1].ID); err != nil {
+	if _, err := c.Approve(p[1].ID, Match{}); err != nil {
 		t.Fatal(err)
 	}
 	if backends[0].Scale() != 100 || backends[1].Scale() != 50 {
@@ -313,7 +313,7 @@ func TestRepeatedSuggestionKeepsID(t *testing.T) {
 	if p := c.Status().Pending[0]; p.ID == first.ID {
 		t.Error("a different suggestion should get a new ID")
 	}
-	if _, err := c.Approve(first.ID); err == nil {
+	if _, err := c.Approve(first.ID, Match{}); err == nil {
 		t.Error("the replaced suggestion should be gone")
 	}
 }
@@ -322,7 +322,7 @@ func TestRepeatedSuggestionKeepsID(t *testing.T) {
 func TestRejectSnoozes(t *testing.T) {
 	c, _, _ := setup(ModeSuggest, Suggestion{Backend: "b", Scale: 50, Reason: "slow"})
 	c.Tick(context.Background(), t0)
-	if err := c.Reject(c.Status().Pending[0].ID); err != nil {
+	if err := c.Reject(c.Status().Pending[0].ID, Match{}); err != nil {
 		t.Fatal(err)
 	}
 	c.Tick(context.Background(), time.Now().Add(time.Minute))
@@ -332,5 +332,22 @@ func TestRejectSnoozes(t *testing.T) {
 	c.Tick(context.Background(), time.Now().Add(rejectSnooze+time.Minute))
 	if p := c.Status().Pending; len(p) != 1 {
 		t.Errorf("after the snooze the suggestion should be allowed again, got %+v", p)
+	}
+}
+
+// An old dashboard tab must not approve a different suggestion that got the
+// same ID (IDs restart when the load balancer restarts).
+func TestApproveChecksWhatWasShown(t *testing.T) {
+	c, _, _ := setup(ModeSuggest, Suggestion{Backend: "b", Scale: 50, Reason: "slow"})
+	c.Tick(context.Background(), t0)
+	p := c.Status().Pending[0]
+	if _, err := c.Approve(p.ID, Match{Backend: "someone-else", ToScale: p.ToScale}); !errors.Is(err, ErrChanged) {
+		t.Errorf("wrong backend: err = %v, want ErrChanged", err)
+	}
+	if err := c.Reject(p.ID, Match{Backend: p.Backend, ToScale: p.ToScale + 1}); !errors.Is(err, ErrChanged) {
+		t.Errorf("wrong scale: err = %v, want ErrChanged", err)
+	}
+	if _, err := c.Approve(p.ID, Match{Backend: p.Backend, ToScale: p.ToScale}); err != nil {
+		t.Errorf("matching approve: %v", err)
 	}
 }

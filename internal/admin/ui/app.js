@@ -40,13 +40,26 @@ function svg(tag, attrs = {}, ...children) {
 }
 
 // ---------- API ----------
+// The admin token (only when the server requires one) lives in sessionStorage:
+// it's forgotten when the tab closes, and the CSP stops injected scripts.
+const TOKEN_KEY = "ulb-admin-token";
+class AuthError extends Error {}
+
 async function api(method, path, body) {
   const opts = { method, headers: {} };
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  if (token) opts.headers["Authorization"] = "Bearer " + token;
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
   const res = await fetch(path, opts);
+  if (res.status === 401) {
+    // Only react if this request used the CURRENT token. A request sent
+    // before the user unlocked can come back 401 after: it means nothing now.
+    if (sessionStorage.getItem(TOKEN_KEY) === token) showLogin(Boolean(token));
+    throw new AuthError("admin token required");
+  }
   if (!res.ok) {
     let msg = res.statusText;
     try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
@@ -55,8 +68,26 @@ async function api(method, path, body) {
   return res.status === 204 ? null : res.json();
 }
 async function act(fn) {
-  try { await fn(); await poll(); } catch (err) { toast(err.message); }
+  try { await fn(); await poll(); } catch (err) { if (!(err instanceof AuthError)) toast(err.message); }
 }
+// Several requests run in parallel and each may get a 401: only ever ADD the
+// "refused" message while the dialog is open, so a later 401 (sent after the
+// bad token was already cleared) can't hide it again.
+function showLogin(refused) {
+  if (refused) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    $("login-error").hidden = false;
+  }
+  if (!$("login").open) $("login").showModal();
+}
+$("login-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  $("login-error").hidden = true;
+  sessionStorage.setItem(TOKEN_KEY, $("token").value.trim());
+  $("token").value = "";
+  $("login").close();
+  poll();
+});
 let toastTimer;
 function toast(msg) {
   const t = $("toast");
@@ -383,8 +414,8 @@ function renderControl() {
         el("span", { class: "why" }, p.reason),
         el("span", { class: "by" }, `${p.advisor} · `, agoSpan(p.created_at)),
         el("div", { class: "actions" },
-          el("button", { class: "btn primary", onclick: () => act(() => api("POST", `/control/suggestions/${p.id}/approve`)) }, "Approve"),
-          el("button", { class: "btn", onclick: () => act(() => api("POST", `/control/suggestions/${p.id}/reject`)) }, "Reject")));
+          el("button", { class: "btn primary", onclick: () => act(() => api("POST", `/control/suggestions/${p.id}/approve`, { backend: p.backend, to_scale: p.to_scale })) }, "Approve"),
+          el("button", { class: "btn", onclick: () => act(() => api("POST", `/control/suggestions/${p.id}/reject`, { backend: p.backend, to_scale: p.to_scale })) }, "Reject")));
     });
     const emptyText = {
       off: "AI control is off. Switch to Suggest to get recommendations.",
@@ -464,6 +495,7 @@ async function poll() {
     if (failures > 0) toast("Reconnected");
     failures = 0;
   } catch (err) {
+    if (err instanceof AuthError) return; // the login dialog is showing
     if (++failures === 2) toast("Can't reach the load balancer: is it running?");
   }
 }

@@ -56,3 +56,26 @@ func TestProxyNoHealthyBackends(t *testing.T) {
 		t.Errorf("status = %d, want 503", rec.Code)
 	}
 }
+
+// A backend that answers 500 must show up as failing in the stats, but the
+// response still goes to the client unchanged and isn't retried.
+func TestServerErrorsCountAsFailures(t *testing.T) {
+	calls := 0
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer broken.Close()
+	u, _ := url.Parse(broken.URL)
+	b := balancer.NewBackend("broken", u, 1)
+	h := New(balancer.NewRoundRobin([]*balancer.Backend{b}), []*balancer.Backend{b}, Options{MaxAttempts: 3})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != 500 || calls != 1 {
+		t.Errorf("status %d after %d calls, want the backend's 500 after exactly 1 call", rec.Code, calls)
+	}
+	if s := b.Stats.Snapshot(); s.Failures != 1 || s.Requests != 1 {
+		t.Errorf("stats = %+v, want 1 request and 1 failure", s)
+	}
+}

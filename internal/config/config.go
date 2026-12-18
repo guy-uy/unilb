@@ -4,8 +4,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -21,6 +23,14 @@ type Config struct {
 	Proxy       Proxy       `yaml:"proxy"`
 	Admin       Admin       `yaml:"admin"`
 	Control     Control     `yaml:"control"`
+	Log         Log         `yaml:"log"`
+}
+
+// Log controls how log lines look.
+type Log struct {
+	// Format: "text" (readable, for a terminal) or "json" (one JSON object per
+	// line, for log collectors like Docker, Loki or CloudWatch).
+	Format string `yaml:"format"`
 }
 
 // Control configures the control plane (the part that tunes traffic on its own).
@@ -63,7 +73,28 @@ type Admin struct {
 	// Listen defaults to 127.0.0.1:9090. 127.0.0.1 ("localhost") means only
 	// programs on this same machine can reach it, not the internet.
 	Listen string `yaml:"listen"`
+
+	// Token protects the admin API: requests must send
+	// "Authorization: Bearer <token>". Don't write it in this file: set the
+	// ULB_ADMIN_TOKEN environment variable instead (secrets don't belong in
+	// files that get committed or copied around).
+	Token string `yaml:"token"`
+
+	// Insecure allows an admin API reachable from other machines WITHOUT a
+	// token. Only for trusted, isolated networks; the default refuses.
+	Insecure bool `yaml:"insecure"`
 }
+
+// Environment variables that override the file. Containers and CD pipelines
+// pass settings this way (the "twelve-factor app" style), so one image works
+// everywhere without editing files inside it.
+const (
+	// TokenEnv sets the admin token.
+	TokenEnv = "ULB_ADMIN_TOKEN"
+	// BackendsEnv replaces the backend list: comma-separated URLs, each
+	// optionally named, e.g. "web-1=http://10.0.0.5:80,http://10.0.0.6:80".
+	BackendsEnv = "ULB_BACKENDS"
+)
 
 // Backend is one server behind the load balancer.
 type Backend struct {
@@ -111,8 +142,12 @@ type HealthCheck struct {
 
 // Load reads the file at path, fills in defaults, and checks the result.
 func Load(path string) (*Config, error) {
+	backendsEnv := os.Getenv(BackendsEnv)
 	data, err := os.ReadFile(path)
-	if err != nil {
+	switch {
+	case errors.Is(err, os.ErrNotExist) && backendsEnv != "":
+		data = nil // no file is fine: ULB_BACKENDS + defaults is a complete config
+	case err != nil:
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
 
@@ -121,11 +156,36 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 
+	// The environment wins over the file.
+	if t := os.Getenv(TokenEnv); t != "" {
+		cfg.Admin.Token = t
+	}
+	if backendsEnv != "" {
+		cfg.Backends = ParseBackends(backendsEnv)
+	}
 	cfg.applyDefaults()
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 	return &cfg, nil
+}
+
+// ParseBackends reads the ULB_BACKENDS format: "name=url" or just "url",
+// separated by commas.
+func ParseBackends(list string) []Backend {
+	var out []Backend
+	for item := range strings.SplitSeq(list, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		name, u, named := strings.Cut(item, "=")
+		if !named {
+			name, u = "", item
+		}
+		out = append(out, Backend{Name: strings.TrimSpace(name), URL: strings.TrimSpace(u)})
+	}
+	return out
 }
 
 // applyDefaults fills in anything the user left out, so a minimal config still works.
@@ -185,6 +245,9 @@ func (c *Config) applyDefaults() {
 	if c.Algorithm == "" {
 		c.Algorithm = "round_robin"
 	}
+	if c.Log.Format == "" {
+		c.Log.Format = "text"
+	}
 	if c.Proxy.MaxAttempts == 0 {
 		c.Proxy.MaxAttempts = 3
 	}
@@ -217,9 +280,14 @@ func (c *Config) applyDefaults() {
 // validate catches mistakes early, at startup, instead of at the first request.
 func (c *Config) validate() error {
 	if len(c.Backends) == 0 {
-		return errors.New("at least one backend is required")
+		return fmt.Errorf("at least one backend is required: list them under backends: or set %s", BackendsEnv)
 	}
+	seen := map[string]bool{}
 	for _, b := range c.Backends {
+		if seen[b.Name] {
+			return fmt.Errorf("two backends are named %q: names must be unique", b.Name)
+		}
+		seen[b.Name] = true
 		u, err := url.Parse(b.URL)
 		if err != nil || u.Scheme == "" || u.Host == "" {
 			return fmt.Errorf("backend %q: url must look like http://host:port", b.Name)
@@ -274,5 +342,40 @@ func (c *Config) validate() error {
 	if c.HealthCheck.Timeout >= c.HealthCheck.Interval {
 		return errors.New("health_check.timeout must be shorter than health_check.interval")
 	}
+	for name, addr := range map[string]string{"listen": c.Listen, "admin.listen": c.Admin.Listen} {
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			return fmt.Errorf("%s must look like host:port or :port, got %q", name, addr)
+		}
+	}
+	if c.Listen == c.Admin.Listen && !strings.HasSuffix(c.Listen, ":0") { // ":0" = any free port
+		return errors.New("listen and admin.listen must be different addresses")
+	}
+	if c.Admin.Token != "" && len(c.Admin.Token) < 16 {
+		return fmt.Errorf("the admin token must be at least 16 characters (set %s to a long random value)", TokenEnv)
+	}
+	// Secure by default: an admin API other machines can reach must have a token.
+	if !IsLoopback(c.Admin.Listen) && c.Admin.Token == "" && !c.Admin.Insecure {
+		return fmt.Errorf("admin.listen %q is reachable from other machines: set %s, "+
+			"or admin.insecure: true if this network is fully trusted", c.Admin.Listen, TokenEnv)
+	}
+	switch c.Log.Format {
+	case "text", "json":
+	default:
+		return fmt.Errorf("log.format must be text or json, got %q", c.Log.Format)
+	}
 	return nil
+}
+
+// IsLoopback reports whether addr (host:port) only accepts connections from
+// this machine. ":9090" or "0.0.0.0:9090" mean "every network interface".
+func IsLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

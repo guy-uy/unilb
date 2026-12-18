@@ -57,7 +57,10 @@ func New(b balancer.Balancer, backends []*balancer.Backend, opts Options) *Handl
 // A private type as the key guarantees no other package can collide with it.
 type attemptKey struct{}
 
-type attempt struct{ err error }
+type attempt struct {
+	err         error // the backend couldn't be reached / didn't answer
+	serverError bool  // the backend answered, but with a 5xx status
+}
 
 func (h *Handler) newReverseProxy(be *balancer.Backend) *httputil.ReverseProxy {
 	// Start from Go's default connection settings, then shorten the connect timeout
@@ -70,6 +73,17 @@ func (h *Handler) newReverseProxy(be *balancer.Backend) *httputil.ReverseProxy {
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(be.URL)  // send it to this backend
 			r.SetXForwarded() // add X-Forwarded-For etc. so the backend knows the real client IP
+		},
+		// ModifyResponse sees every answer before it goes to the client. A 5xx
+		// means the backend is broken even though it answered: it counts as a
+		// failure in the stats (error rate), but it is NOT retried (the backend
+		// may have done the work) and doesn't mark the backend down (one broken
+		// page doesn't mean the whole server is down).
+		ModifyResponse: func(resp *http.Response) error {
+			if a, ok := resp.Request.Context().Value(attemptKey{}).(*attempt); ok && resp.StatusCode >= 500 {
+				a.serverError = true
+			}
+			return nil
 		},
 		// ErrorHandler runs when the backend couldn't be reached or didn't answer.
 		// It is only called BEFORE anything was sent to the client, which is
@@ -142,7 +156,7 @@ func (h *Handler) forward(be *balancer.Backend, w http.ResponseWriter, r *http.R
 	// defer makes sure Done runs even if ServeHTTP panics (Go's ReverseProxy
 	// panics on purpose when the client disconnects mid-response). Without it,
 	// the in-flight counter would stay too high forever.
-	defer func() { be.Stats.Done(time.Since(started), a.err != nil) }()
+	defer func() { be.Stats.Done(time.Since(started), a.err != nil || a.serverError) }()
 
 	h.proxies[be].ServeHTTP(w, r)
 }

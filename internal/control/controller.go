@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -376,13 +377,13 @@ func (c *Controller) apply(b *balancer.Backend, to int, reason, advisor, by stri
 
 // Approve applies a pending suggestion (suggest mode). The guardrails are
 // checked AGAIN, because things may have changed since it was suggested.
-func (c *Controller) Approve(id int) (Decision, error) {
+func (c *Controller) Approve(id int, want Match) (Decision, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	i, p, ok := c.findPending(id)
-	if !ok {
-		return Decision{}, fmt.Errorf("no pending suggestion #%d (suggestions expire at the next tick)", id)
+	i, p, err := c.findPending(id, want)
+	if err != nil {
+		return Decision{}, err
 	}
 	now := time.Now()
 	b, to, err := c.check(Suggestion{Backend: p.Backend, Scale: p.ToScale, Reason: p.Reason}, now)
@@ -396,13 +397,13 @@ func (c *Controller) Approve(id int) (Decision, error) {
 }
 
 // Reject discards a pending suggestion and records that a human said no.
-func (c *Controller) Reject(id int) error {
+func (c *Controller) Reject(id int, want Match) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	i, p, ok := c.findPending(id)
-	if !ok {
-		return fmt.Errorf("no pending suggestion #%d (suggestions expire at the next tick)", id)
+	i, p, err := c.findPending(id, want)
+	if err != nil {
+		return err
 	}
 	c.pending = append(c.pending[:i], c.pending[i+1:]...)
 	c.snoozed[snoozeKey{p.Backend, ActionOf(Suggestion{Scale: p.ToScale}, p.FromScale)}] = time.Now().Add(rejectSnooze)
@@ -417,14 +418,31 @@ type snoozeKey struct {
 	action  Action
 }
 
-func (c *Controller) findPending(id int) (int, Pending, bool) {
-	for i, p := range c.pending {
-		if p.ID == id {
-			return i, p, true
-		}
-	}
-	return 0, Pending{}, false
+// Match is what the human saw when they clicked. IDs restart at 1 when the
+// load balancer restarts, so "approve #1" from an old dashboard tab could
+// hit a DIFFERENT suggestion #1. With a Match, the change only happens if
+// the suggestion is still the one that was shown ("optimistic concurrency").
+// Empty fields are not checked.
+type Match struct {
+	Backend string `json:"backend"`
+	ToScale int    `json:"to_scale"`
 }
+
+func (c *Controller) findPending(id int, want Match) (int, Pending, error) {
+	for i, p := range c.pending {
+		if p.ID != id {
+			continue
+		}
+		if (want.Backend != "" && want.Backend != p.Backend) || (want.ToScale != 0 && want.ToScale != p.ToScale) {
+			return 0, Pending{}, fmt.Errorf("%w: suggestion #%d is now %s -> %d%%, not what you saw", ErrChanged, id, p.Backend, p.ToScale)
+		}
+		return i, p, nil
+	}
+	return 0, Pending{}, fmt.Errorf("%w: no pending suggestion #%d (it was applied, rejected, or replaced)", ErrChanged, id)
+}
+
+// ErrChanged means the suggestion is gone or no longer what the caller saw.
+var ErrChanged = errors.New("suggestion changed")
 
 // FeedbackRecord is one line of the feedback dataset.
 type FeedbackRecord struct {

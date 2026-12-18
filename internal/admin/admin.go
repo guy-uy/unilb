@@ -13,15 +13,23 @@
 //	POST /control/suggestions/{id}/approve -> apply a pending suggestion
 //	POST /control/suggestions/{id}/reject  -> discard a pending suggestion
 //	GET  /                                 -> the web dashboard
+//	GET  /healthz                          -> 200 while the process runs (liveness)
+//	GET  /readyz                           -> 200 if at least one backend can take traffic (readiness)
+//
+// When a token is configured, every endpoint except the dashboard's static
+// files and the two health checks needs "Authorization: Bearer <token>".
 package admin
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"io/fs"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"universal-lb/internal/balancer"
 	"universal-lb/internal/control"
@@ -47,8 +55,14 @@ type BackendInfo struct {
 //go:embed ui
 var uiFiles embed.FS
 
+// Options configure the admin API.
+type Options struct {
+	Version string // shown by /healthz
+	Token   string // "" = no authentication (only safe on localhost)
+}
+
 // NewHandler returns the admin API as an http.Handler.
-func NewHandler(backends []*balancer.Backend, ctrl *control.Controller) http.Handler {
+func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Options) http.Handler {
 	byName := make(map[string]*balancer.Backend, len(backends))
 	for _, b := range backends {
 		byName[b.Name] = b
@@ -157,7 +171,11 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller) http.Han
 			writeError(w, http.StatusBadRequest, "id must be a number")
 			return
 		}
-		d, err := ctrl.Approve(id)
+		var want control.Match
+		if !readOptionalJSON(w, r, &want) {
+			return
+		}
+		d, err := ctrl.Approve(id, want)
 		if err != nil {
 			writeError(w, http.StatusConflict, err.Error())
 			return
@@ -170,7 +188,11 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller) http.Han
 			writeError(w, http.StatusBadRequest, "id must be a number")
 			return
 		}
-		if err := ctrl.Reject(id); err != nil {
+		var want control.Match
+		if !readOptionalJSON(w, r, &want) {
+			return
+		}
+		if err := ctrl.Reject(id, want); err != nil {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -192,6 +214,26 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller) http.Han
 		writeJSON(w, http.StatusOK, map[string]string{"policy": *body.Policy})
 	})
 
+	// Liveness: "is the process alive?" If this fails, restart the container.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": opts.Version})
+	})
+	// Readiness: "can it serve traffic right now?" If this fails, stop sending
+	// users here (but don't restart: it may just be waiting for backends).
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		healthy := 0
+		for _, b := range backends {
+			if b.Healthy() && b.EffectiveWeight() > 0 {
+				healthy++
+			}
+		}
+		status := http.StatusOK
+		if healthy == 0 {
+			status = http.StatusServiceUnavailable
+		}
+		writeJSON(w, status, map[string]int{"healthy_backends": healthy, "backends": len(backends)})
+	})
+
 	ui, _ := fs.Sub(uiFiles, "ui") // serve ui/index.html as "/", not "/ui/"
 	mux.Handle("GET /", http.FileServerFS(ui))
 
@@ -199,7 +241,39 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller) http.Han
 	// malicious website you visit can't make YOUR browser click Approve or
 	// change weights here. Browsers label every request with where it comes
 	// from (Sec-Fetch-Site / Origin headers); changes from other sites are refused.
-	return securityHeaders(http.NewCrossOriginProtection().Handler(mux))
+	return securityHeaders(requireToken(opts.Token, http.NewCrossOriginProtection().Handler(mux)))
+}
+
+// publicPaths never need the token: the dashboard's own files (so the login
+// screen can load) and the health checks (Docker and Kubernetes call them).
+var publicPaths = map[string]bool{
+	"/": true, "/index.html": true, "/app.js": true, "/style.css": true,
+	"/healthz": true, "/readyz": true,
+}
+
+// requireToken lets a request through only if it carries the right token.
+func requireToken(token string, next http.Handler) http.Handler {
+	if token == "" {
+		return next
+	}
+	// Compare hashes in constant time: a normal == stops at the first wrong
+	// character, and an attacker could measure that to guess the token
+	// one character at a time (a "timing attack").
+	want := sha256.Sum256([]byte(token))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if publicPaths[r.URL.Path] && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		sum := sha256.Sum256([]byte(got))
+		if !ok || subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="universal-lb"`)
+			writeError(w, http.StatusUnauthorized, "missing or wrong admin token")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // securityHeaders tells browsers to be strict with this page: only load
@@ -220,6 +294,14 @@ func securityHeaders(next http.Handler) http.Handler {
 const maxPolicy = 2000
 
 // readJSON decodes a small JSON body into v. It reports false if the body is invalid.
+// readOptionalJSON is readJSON for endpoints where the body may be empty.
+func readOptionalJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	if r.ContentLength == 0 {
+		return true
+	}
+	return readJSON(w, r, v)
+}
+
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	// Limit the body to 4 KB: an admin API never needs more, and it stops
 	// someone sending a huge body to eat our memory.

@@ -60,6 +60,12 @@ func TestValidation(t *testing.T) {
 		"bad error rate":      minimal + "control:\n  rules:\n    max_error_rate: 1.5\n",
 		"ratios backwards":    minimal + "control:\n  rules:\n    slow_ratio: 1.2\n    recover_ratio: 2\n",
 		"timeout >= interval": minimal + "control:\n  advisor: ollama\n  interval: 5s\n  ollama:\n    timeout: 10s\n",
+		"duplicate names":     minimal + "  - name: a\n    url: http://localhost:9002\n",
+		"bad listen":          minimal + "listen: \"8080\"\n",
+		"same ports":          minimal + "listen: \"127.0.0.1:9090\"\n",
+		"open admin no token": minimal + "admin:\n  listen: \":9090\"\n",
+		"short token":         minimal + "admin:\n  token: \"short\"\n",
+		"bad log format":      minimal + "log:\n  format: xml\n",
 	}
 	for name, yaml := range cases {
 		if _, err := Load(write(t, yaml)); err == nil {
@@ -68,5 +74,56 @@ func TestValidation(t *testing.T) {
 	}
 	if _, err := Load(write(t, "backends: [")); err == nil || !strings.Contains(err.Error(), "yaml") {
 		t.Errorf("broken YAML: err = %v", err)
+	}
+}
+
+func TestAdminExposure(t *testing.T) {
+	open := minimal + "admin:\n  listen: \"0.0.0.0:9090\"\n"
+	t.Setenv(TokenEnv, "a-long-enough-random-token")
+	cfg, err := Load(write(t, open))
+	if err != nil {
+		t.Fatalf("open admin with a token from the environment should be allowed: %v", err)
+	}
+	if cfg.Admin.Token != "a-long-enough-random-token" {
+		t.Errorf("token = %q, want the one from %s", cfg.Admin.Token, TokenEnv)
+	}
+	t.Setenv(TokenEnv, "")
+	if _, err := Load(write(t, open+"  insecure: true\n")); err != nil {
+		t.Errorf("explicit insecure opt-out should be allowed: %v", err)
+	}
+}
+
+func TestIsLoopback(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"127.0.0.1:9090": true, "localhost:9090": true, "[::1]:9090": true,
+		":9090": false, "0.0.0.0:9090": false, "192.168.1.5:9090": false,
+	} {
+		if got := IsLoopback(addr); got != want {
+			t.Errorf("IsLoopback(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+func TestBackendsFromEnvironment(t *testing.T) {
+	t.Setenv(BackendsEnv, " web-1=http://10.0.0.5:80 , http://10.0.0.6:80,,")
+	cfg, err := Load(filepath.Join(t.TempDir(), "missing.yaml")) // no file at all
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Backends) != 2 || cfg.Backends[0].Name != "web-1" || cfg.Backends[1].Name != "http://10.0.0.6:80" {
+		t.Errorf("backends = %+v", cfg.Backends)
+	}
+	// The variable replaces the file's list.
+	cfg, err = Load(write(t, minimal))
+	if err != nil || len(cfg.Backends) != 2 {
+		t.Errorf("env should replace the file's backends: %v %+v", err, cfg)
+	}
+	t.Setenv(BackendsEnv, "web-1=not a url")
+	if _, err := Load(write(t, minimal)); err == nil {
+		t.Error("a bad URL from the environment must be rejected like one from the file")
+	}
+	t.Setenv(BackendsEnv, "")
+	if _, err := Load(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
+		t.Error("no file and no ULB_BACKENDS must be an error")
 	}
 }

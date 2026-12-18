@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Smoke test for a container image: starts it with two demo backends and
+# checks the things a user would notice first. Used by CI (on every push)
+# and by the release workflow (on the published image).
+#
+#   scripts/smoke-test.sh <image> [expected-version]
+#
+# Needs the demo backend image (built here if missing): ulb-demo-backend
+set -euo pipefail
+
+image=${1:?usage: smoke-test.sh <image> [expected-version]}
+want_version=${2:-}
+token="smoke-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+net="ulb-smoke-$$"
+
+cleanup() {
+  docker rm -f ulb-smoke-lb ulb-smoke-a ulb-smoke-b > /dev/null 2>&1 || true
+  docker network rm "$net" > /dev/null 2>&1 || true
+}
+trap cleanup EXIT
+fail() { echo "FAIL: $*" >&2; docker logs ulb-smoke-lb 2>&1 | tail -20 >&2 || true; exit 1; }
+
+if ! docker image inspect ulb-demo-backend > /dev/null 2>&1; then
+  docker build -q --target demo-backend -t ulb-demo-backend "$(dirname "$0")/.." > /dev/null
+fi
+
+docker network create "$net" > /dev/null
+docker run -d --name ulb-smoke-a --network "$net" ulb-demo-backend -port 9001 -name a > /dev/null
+docker run -d --name ulb-smoke-b --network "$net" ulb-demo-backend -port 9001 -name b > /dev/null
+docker run -d --name ulb-smoke-lb --network "$net" -p 127.0.0.1:18080:8080 -p 127.0.0.1:19090:9090 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  -e ULB_BACKENDS="a=http://ulb-smoke-a:9001,b=http://ulb-smoke-b:9001" \
+  -e ULB_ADMIN_TOKEN="$token" "$image" > /dev/null
+
+echo "waiting for the container to report healthy..."
+for _ in $(seq 1 30); do
+  status=$(docker inspect ulb-smoke-lb --format '{{.State.Health.Status}}')
+  [ "$status" = healthy ] && break
+  [ "$(docker inspect ulb-smoke-lb --format '{{.State.Running}}')" = true ] || fail "container exited"
+  sleep 1
+done
+[ "$status" = healthy ] || fail "not healthy after 30 s (status: $status)"
+
+# 1. Traffic is spread over both backends.
+seen=$(for _ in $(seq 1 10); do curl -fsS http://127.0.0.1:18080/; done | sort -u | wc -l)
+[ "$seen" -eq 2 ] || fail "traffic reached $seen backend(s), want 2"
+
+# 2. Readiness, version, and the admin token.
+curl -fsS http://127.0.0.1:19090/readyz > /dev/null || fail "/readyz"
+if [ -n "$want_version" ]; then
+  curl -fsS http://127.0.0.1:19090/healthz | grep -q "\"$want_version\"" || fail "version is not $want_version"
+fi
+code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19090/backends)
+[ "$code" = 401 ] || fail "admin API without token answered $code, want 401"
+curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:19090/backends > /dev/null || fail "admin API with token"
+
+# 3. A backend dies: users don't notice.
+docker rm -f ulb-smoke-b > /dev/null
+for _ in $(seq 1 20); do
+  curl -fsS -o /dev/null http://127.0.0.1:18080/ || fail "request failed after a backend died"
+done
+
+# 4. Graceful stop: exit code 0 on SIGTERM.
+docker stop -t 20 ulb-smoke-lb > /dev/null
+exit_code=$(docker inspect ulb-smoke-lb --format '{{.State.ExitCode}}')
+[ "$exit_code" = 0 ] || fail "exit code $exit_code after SIGTERM, want 0"
+
+echo "smoke test passed: $image"

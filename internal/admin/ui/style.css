@@ -169,3 +169,11 @@ table.backends { width: 100%; border-collapse: collapse; font-variant-numeric: t
 .tooltip { position: fixed; pointer-events: none; background: var(--text); color: var(--surface); padding: 4px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap; z-index: 10; }
 .sub-num { display: block; font-size: 11.5px; color: var(--text-3); }
 .under-name { margin-top: 4px; }
+
+/* Login dialog (only when an admin token is required) */
+dialog { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 24px; width: min(400px, 90vw); }
+dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog form { display: flex; flex-direction: column; gap: 12px; }
+dialog input { font: inherit; padding: 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+dialog input:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+dialog code { font-size: 12px; }

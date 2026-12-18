@@ -91,6 +91,16 @@
     </aside>
   </main>
 
+  <dialog id="login" aria-labelledby="login-title">
+    <form id="login-form">
+      <h2 id="login-title">Admin token</h2>
+      <p class="hint">This load balancer is protected. Paste the token from its <code>ULB_ADMIN_TOKEN</code> setting.</p>
+      <input id="token" type="password" autocomplete="current-password" aria-label="Admin token" required minlength="16">
+      <p class="advisor-error" id="login-error" hidden>That token was refused.</p>
+      <button class="btn primary" type="submit">Unlock</button>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast" role="alert" hidden></div>
   <div id="tooltip" class="tooltip" hidden></div>
   <script src="app.js"></script>

@@ -22,7 +22,7 @@ func setupWithControl() ([]*balancer.Backend, http.Handler, *control.Controller)
 	u, _ := url.Parse("http://localhost:9001")
 	backends := []*balancer.Backend{balancer.NewBackend("server-1", u, 3)}
 	ctrl := control.New(backends, control.Rules{}, control.Settings{Mode: control.ModeSuggest, Interval: time.Second, MinScale: 10})
-	return backends, NewHandler(backends, ctrl), ctrl
+	return backends, NewHandler(backends, ctrl, Options{Version: "test"}), ctrl
 }
 
 func TestLockResetsScale(t *testing.T) {
@@ -173,5 +173,61 @@ func TestCrossSiteRequestBlocked(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden || ctrl.Status().Mode != control.ModeSuggest {
 		t.Errorf("status %d, mode %s: cross-site change should be refused", rec.Code, ctrl.Status().Mode)
+	}
+}
+
+func TestHealthEndpoints(t *testing.T) {
+	backends, h := setup()
+	if rec := do(h, "GET", "/healthz", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"version": "test"`) {
+		t.Errorf("healthz: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(h, "GET", "/readyz", ""); rec.Code != 200 {
+		t.Errorf("readyz with a healthy backend: %d", rec.Code)
+	}
+	backends[0].SetHealthy(false)
+	if rec := do(h, "GET", "/readyz", ""); rec.Code != 503 {
+		t.Errorf("readyz with no healthy backend: %d, want 503", rec.Code)
+	}
+	backends[0].SetHealthy(true)
+	backends[0].SetWeight(0) // drained backends can't take traffic either
+	if rec := do(h, "GET", "/readyz", ""); rec.Code != 503 {
+		t.Errorf("readyz with only a drained backend: %d, want 503", rec.Code)
+	}
+}
+
+func TestToken(t *testing.T) {
+	u, _ := url.Parse("http://localhost:9001")
+	backends := []*balancer.Backend{balancer.NewBackend("server-1", u, 1)}
+	ctrl := control.New(backends, control.Rules{}, control.Settings{Mode: control.ModeSuggest, Interval: time.Second, MinScale: 10})
+	h := NewHandler(backends, ctrl, Options{Token: "correct-horse-battery-staple"})
+
+	call := func(method, path, auth string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(`{"mode": "off"}`))
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, p := range []string{"/", "/app.js", "/healthz", "/readyz"} {
+		if code := call("GET", p, ""); code != 200 {
+			t.Errorf("public %s: %d, want 200 without a token", p, code)
+		}
+	}
+	if code := call("GET", "/backends", ""); code != 401 {
+		t.Errorf("no token: %d, want 401", code)
+	}
+	if code := call("GET", "/backends", "Bearer wrong-token-of-some-length"); code != 401 {
+		t.Errorf("wrong token: %d, want 401", code)
+	}
+	if code := call("PUT", "/control/mode", "correct-horse-battery-staple"); code != 401 {
+		t.Errorf("token without 'Bearer ': %d, want 401", code)
+	}
+	if code := call("PUT", "/control/mode", "Bearer correct-horse-battery-staple"); code != 200 || ctrl.Status().Mode != control.ModeOff {
+		t.Errorf("right token: %d, mode %s", code, ctrl.Status().Mode)
+	}
+	if code := call("PUT", "/healthz", ""); code == 200 {
+		t.Error("public paths are public for reading only")
 	}
 }

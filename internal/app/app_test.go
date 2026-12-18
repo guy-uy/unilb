@@ -1,0 +1,579 @@
+package app
+
+// End-to-end tests: the REAL load balancer (real ports, real HTTP backends),
+// put through the situations that break load balancers in production.
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"universal-lb/internal/config"
+)
+
+// ---------- helpers ----------
+
+// backend is a fake server that counts its requests.
+type backend struct {
+	name  string
+	srv   *httptest.Server
+	hits  atomic.Int64
+	delay atomic.Int64 // nanoseconds to wait before answering
+}
+
+func newBackend(t *testing.T, name string) *backend {
+	t.Helper()
+	b := &backend{name: name}
+	b.srv = httptest.NewServer(b.handler())
+	t.Cleanup(b.srv.Close)
+	return b
+}
+
+func (b *backend) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		b.hits.Add(1)
+		if d := time.Duration(b.delay.Load()); d > 0 {
+			select {
+			case <-time.After(d):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("X-Forwarded-For-Seen", r.Header.Get("X-Forwarded-For"))
+		fmt.Fprintf(w, "hello from %s", b.name)
+	})
+	return mux
+}
+
+// restart brings a closed backend back on the same address.
+func (b *backend) restart(t *testing.T) {
+	t.Helper()
+	addr := b.srv.Listener.Addr().String()
+	var ln net.Listener
+	var err error
+	for range 50 { // the OS may need a moment to release the port
+		if ln, err = net.Listen("tcp", addr); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("restart %s: %v", b.name, err)
+	}
+	b.srv = httptest.NewUnstartedServer(b.handler())
+	b.srv.Listener.Close()
+	b.srv.Listener = ln
+	b.srv.Start()
+	t.Cleanup(b.srv.Close)
+}
+
+type lbOptions struct {
+	algorithm string
+	weights   []int
+	extra     string // more YAML appended to the config
+}
+
+// startLB writes a config for these backends and starts a real load balancer.
+func startLB(t *testing.T, opts lbOptions, backends ...*backend) *App {
+	t.Helper()
+	var y strings.Builder
+	fmt.Fprintf(&y, "listen: \"127.0.0.1:0\"\nalgorithm: %s\nbackends:\n", cmpOr(opts.algorithm, "round_robin"))
+	for i, b := range backends {
+		fmt.Fprintf(&y, "  - name: %s\n    url: %s\n", b.name, b.srv.URL)
+		if i < len(opts.weights) {
+			fmt.Fprintf(&y, "    weight: %d\n", opts.weights[i])
+		}
+	}
+	y.WriteString(`health_check:
+  interval: 100ms
+  timeout: 50ms
+  unhealthy_threshold: 1
+  healthy_threshold: 1
+admin:
+  listen: "127.0.0.1:0"
+`)
+	y.WriteString(opts.extra)
+	if !strings.Contains(opts.extra, "control:") {
+		y.WriteString("control:\n  mode: \"off\"\n")
+	}
+
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(y.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("config: %v\n%s", err, y.String())
+	}
+	a, err := New(cfg, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = a.Shutdown(ctx)
+	})
+	return a
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+var client = &http.Client{Timeout: 10 * time.Second}
+
+func get(t *testing.T, url string) (int, string, http.Header) {
+	t.Helper()
+	resp, err := client.Get(url)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body), resp.Header
+}
+
+// eventually retries check until it passes or the time is up.
+func eventually(t *testing.T, within time.Duration, what string, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		if check() {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for: %s", what)
+}
+
+// ---------- traffic ----------
+
+func TestWeightsAndHeaders(t *testing.T) {
+	a, b, c := newBackend(t, "a"), newBackend(t, "b"), newBackend(t, "c")
+	lb := startLB(t, lbOptions{algorithm: "weighted_round_robin", weights: []int{3, 1, 1}}, a, b, c)
+
+	for range 50 {
+		code, body, h := get(t, "http://"+lb.ProxyAddr()+"/")
+		if code != 200 || !strings.HasPrefix(body, "hello from") {
+			t.Fatalf("got %d %q", code, body)
+		}
+		if h.Get("X-Served-By") == "" {
+			t.Fatal("missing X-Served-By")
+		}
+		if h.Get("X-Forwarded-For-Seen") == "" {
+			t.Fatal("backend didn't receive X-Forwarded-For")
+		}
+	}
+	if a.hits.Load() != 30 || b.hits.Load() != 10 || c.hits.Load() != 10 {
+		t.Errorf("hits = %d/%d/%d, want 30/10/10 for weights 3/1/1", a.hits.Load(), b.hits.Load(), c.hits.Load())
+	}
+}
+
+func TestDrainWithWeightZero(t *testing.T) {
+	a, b := newBackend(t, "a"), newBackend(t, "b")
+	lb := startLB(t, lbOptions{algorithm: "weighted_round_robin"}, a, b)
+
+	req, _ := http.NewRequest("PUT", "http://"+lb.AdminAddr()+"/backends/b/weight", strings.NewReader(`{"weight": 0}`))
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("drain: status %d", resp.StatusCode)
+	}
+	for range 20 {
+		get(t, "http://"+lb.ProxyAddr()+"/")
+	}
+	if b.hits.Load() != 0 || a.hits.Load() != 20 {
+		t.Errorf("hits a=%d b=%d, want all on a after draining b", a.hits.Load(), b.hits.Load())
+	}
+}
+
+// ---------- failures ----------
+
+func TestBackendDiesAndComesBack(t *testing.T) {
+	a, b := newBackend(t, "a"), newBackend(t, "b")
+	lb := startLB(t, lbOptions{}, a, b)
+	url := "http://" + lb.ProxyAddr() + "/"
+	ready := func() int { code, _, _ := get(t, "http://"+lb.AdminAddr()+"/readyz"); return code }
+
+	// One backend dies: users must not notice (GETs are retried on the other).
+	b.srv.Close()
+	for i := range 20 {
+		if code, _, _ := get(t, url); code != 200 {
+			t.Fatalf("request %d after b died: %d", i, code)
+		}
+	}
+	eventually(t, 2*time.Second, "b marked down", func() bool { return !lb.Backends[1].Healthy() })
+	if ready() != 200 {
+		t.Error("readyz should stay 200 while one backend is alive")
+	}
+
+	// Both die: a clear error, never a hang, and readiness fails.
+	a.srv.Close()
+	if code, _, _ := get(t, url); code != http.StatusBadGateway && code != http.StatusServiceUnavailable {
+		t.Errorf("all backends dead: status %d, want 502 or 503", code)
+	}
+	eventually(t, 2*time.Second, "readyz 503", func() bool { return ready() == 503 })
+
+	// A backend comes back: traffic and readiness recover on their own.
+	b.restart(t)
+	eventually(t, 3*time.Second, "b back up", func() bool { return lb.Backends[1].Healthy() })
+	if code, body, _ := get(t, url); code != 200 || body != "hello from b" {
+		t.Errorf("after recovery: %d %q", code, body)
+	}
+	if ready() != 200 {
+		t.Error("readyz should recover")
+	}
+}
+
+// A POST that fails must NOT be sent to a second backend: it may already
+// have done its work (charged a card) before the connection broke.
+func TestFailedPostIsNotRetried(t *testing.T) {
+	var secondSaw atomic.Int64
+	crash := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			return
+		}
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		conn.Close() // the backend "crashes" mid-request
+	}))
+	defer crash.Close()
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			secondSaw.Add(1)
+		}
+	}))
+	defer ok.Close()
+	crashB := &backend{name: "crash", srv: crash}
+	okB := &backend{name: "ok", srv: ok}
+	lb := startLB(t, lbOptions{extra: "proxy:\n  max_attempts: 3\n"}, crashB, okB)
+
+	resp, err := client.Post("http://"+lb.ProxyAddr()+"/pay", "application/json", strings.NewReader(`{"amount": 10}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("status %d, want 502", resp.StatusCode)
+	}
+	if secondSaw.Load() != 0 {
+		t.Error("the POST was retried on another backend: it could run twice")
+	}
+}
+
+func TestServerErrorsShowInStats(t *testing.T) {
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			return
+		}
+		http.Error(w, "boom", 500)
+	}))
+	defer broken.Close()
+	lb := startLB(t, lbOptions{}, &backend{name: "broken", srv: broken})
+	for range 5 {
+		if code, _, _ := get(t, "http://"+lb.ProxyAddr()+"/"); code != 500 {
+			t.Fatalf("status %d, want the backend's 500 passed through", code)
+		}
+	}
+	if s := lb.Backends[0].Stats.Snapshot(); s.Failures != 5 {
+		t.Errorf("failures = %d, want 5 (5xx answers count as failures)", s.Failures)
+	}
+}
+
+// ---------- bodies, streaming, slow clients ----------
+
+func TestLargeBodyStreamsThrough(t *testing.T) {
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(w, r.Body)
+	}))
+	defer echo.Close()
+	lb := startLB(t, lbOptions{}, &backend{name: "echo", srv: echo})
+
+	body := bytes.Repeat([]byte("0123456789abcdef"), 2<<20) // 32 MB
+	resp, err := client.Post("http://"+lb.ProxyAddr()+"/upload", "application/octet-stream", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if sha256.Sum256(got) != sha256.Sum256(body) {
+		t.Errorf("body changed on the way: sent %d bytes, got %d", len(body), len(got))
+	}
+}
+
+// Server-sent events (how AI chat apps stream tokens) must arrive as they're
+// produced, not all at once at the end.
+func TestStreamingIsNotBuffered(t *testing.T) {
+	release := make(chan struct{})
+	sse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: first\n\n")
+		w.(http.Flusher).Flush()
+		<-release // the second event only comes after the client saw the first
+		fmt.Fprint(w, "data: second\n\n")
+	}))
+	defer sse.Close()
+	defer close(release)
+	lb := startLB(t, lbOptions{}, &backend{name: "sse", srv: sse})
+
+	resp, err := client.Get("http://" + lb.ProxyAddr() + "/stream") //nolint:bodyclose // closed by the defer below, via body
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := resp.Body
+	defer body.Close()
+	line := make(chan string, 1)
+	go func() {
+		s, _ := bufio.NewReader(body).ReadString('\n')
+		line <- s
+	}()
+	select {
+	case s := <-line:
+		if s != "data: first\n" {
+			t.Errorf("first line = %q", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the first event was held back: the proxy buffers streams")
+	}
+}
+
+// A client that gives up must not leave a request "in flight" forever.
+func TestClientGivesUp(t *testing.T) {
+	slow := newBackend(t, "slow")
+	slow.delay.Store(int64(5 * time.Second))
+	lb := startLB(t, lbOptions{}, slow)
+
+	impatient := &http.Client{Timeout: 100 * time.Millisecond}
+	resp, err := impatient.Get("http://" + lb.ProxyAddr() + "/")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("expected a client timeout")
+	}
+	eventually(t, 2*time.Second, "in-flight back to 0", func() bool { return lb.Backends[0].Stats.InFlight() == 0 })
+	if lb.Backends[0].Healthy() == false {
+		t.Error("a client giving up is not the backend's fault")
+	}
+}
+
+// ---------- lifecycle ----------
+
+func TestGracefulShutdownFinishesRequests(t *testing.T) {
+	slow := newBackend(t, "slow")
+	slow.delay.Store(int64(400 * time.Millisecond))
+	lb := startLB(t, lbOptions{}, slow)
+
+	result := make(chan int, 1)
+	go func() {
+		resp, err := client.Get("http://" + lb.ProxyAddr() + "/")
+		if err != nil {
+			result <- 0
+			return
+		}
+		resp.Body.Close()
+		result <- resp.StatusCode
+	}()
+	eventually(t, 2*time.Second, "request in flight", func() bool { return slow.hits.Load() == 1 })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := lb.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if code := <-result; code != 200 {
+		t.Errorf("request in flight during shutdown got %d, want 200", code)
+	}
+	if _, err := net.DialTimeout("tcp", lb.ProxyAddr(), 200*time.Millisecond); err == nil {
+		t.Error("still accepting connections after shutdown")
+	}
+}
+
+func TestPortAlreadyInUse(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+
+	b := newBackend(t, "a")
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	y := fmt.Sprintf("listen: %q\nbackends:\n  - name: a\n    url: %s\n", taken.Addr().String(), b.srv.URL)
+	if err := os.WriteFile(path, []byte(y), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(cfg, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "load balancer port") {
+		t.Errorf("err = %v, want a clear 'port in use' error instead of a crash", err)
+	}
+}
+
+// ---------- control plane ----------
+
+func TestAutoModeTurnsDownSlowBackend(t *testing.T) {
+	fast, slow := newBackend(t, "fast"), newBackend(t, "slow")
+	slow.delay.Store(int64(40 * time.Millisecond))
+	lb := startLB(t, lbOptions{extra: `control:
+  mode: auto
+  interval: 200ms
+  cooldown: 1s
+  rules:
+    min_samples: 3
+`}, fast, slow)
+
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // steady traffic
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				if resp, err := client.Get("http://" + lb.ProxyAddr() + "/"); err == nil {
+					resp.Body.Close()
+				}
+			}
+		}
+	}()
+	eventually(t, 5*time.Second, "slow backend turned down", func() bool { return lb.Backends[1].Scale() < 100 })
+	if lb.Backends[0].Scale() != 100 {
+		t.Error("the fast backend should keep full traffic")
+	}
+}
+
+// With the AI unreachable, the rules take over and traffic never suffers.
+func TestModelDownFallsBackToRules(t *testing.T) {
+	fast, slow := newBackend(t, "fast"), newBackend(t, "slow")
+	slow.delay.Store(int64(40 * time.Millisecond))
+	lb := startLB(t, lbOptions{extra: `control:
+  mode: auto
+  interval: 300ms
+  cooldown: 1s
+  advisor: ollama
+  ollama:
+    url: http://127.0.0.1:1
+    timeout: 100ms
+    fallback: rules
+  rules:
+    min_samples: 3
+`}, fast, slow)
+
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				if resp, err := client.Get("http://" + lb.ProxyAddr() + "/"); err == nil {
+					resp.Body.Close()
+				}
+			}
+		}
+	}()
+	eventually(t, 5*time.Second, "rules took over", func() bool {
+		h := lb.Control.Status().History
+		return len(h) > 0 && h[0].Advisor == "rules"
+	})
+}
+
+// ---------- admin API ----------
+
+func TestAdminTokenEndToEnd(t *testing.T) {
+	t.Setenv(config.TokenEnv, "e2e-secret-token-0123456789")
+	lb := startLB(t, lbOptions{}, newBackend(t, "a"))
+	admin := "http://" + lb.AdminAddr()
+
+	if code, _, _ := get(t, admin+"/healthz"); code != 200 {
+		t.Errorf("healthz needs no token, got %d", code)
+	}
+	if code, _, _ := get(t, admin+"/backends"); code != 401 {
+		t.Errorf("no token: %d, want 401", code)
+	}
+	req, _ := http.NewRequest("GET", admin+"/backends", nil)
+	req.Header.Set("Authorization", "Bearer e2e-secret-token-0123456789")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var list []map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil || resp.StatusCode != 200 || len(list) != 1 {
+		t.Errorf("with token: %d, %v, %v", resp.StatusCode, err, list)
+	}
+}
+
+// Many clients at once while a human changes settings: no errors, no races
+// (CI runs this with the race detector).
+func TestConcurrentTrafficAndAdminChanges(t *testing.T) {
+	a, b, c := newBackend(t, "a"), newBackend(t, "b"), newBackend(t, "c")
+	lb := startLB(t, lbOptions{algorithm: "least_connections"}, a, b, c)
+
+	var wg sync.WaitGroup
+	var failed atomic.Int64
+	for range 30 {
+		wg.Go(func() {
+			for range 20 {
+				resp, err := client.Get("http://" + lb.ProxyAddr() + "/")
+				if err != nil || resp.StatusCode != 200 {
+					failed.Add(1)
+				}
+				if resp != nil {
+					resp.Body.Close()
+				}
+			}
+		})
+	}
+	wg.Go(func() { // meanwhile, someone keeps changing weights and locks
+		for i := range 40 {
+			body := fmt.Sprintf(`{"weight": %d}`, i%3+1)
+			req, _ := http.NewRequest("PUT", "http://"+lb.AdminAddr()+"/backends/b/weight", strings.NewReader(body))
+			if resp, err := client.Do(req); err == nil {
+				resp.Body.Close()
+			}
+			lock := fmt.Sprintf(`{"locked": %v}`, i%2 == 0)
+			req, _ = http.NewRequest("PUT", "http://"+lb.AdminAddr()+"/backends/c/lock", strings.NewReader(lock))
+			if resp, err := client.Do(req); err == nil {
+				resp.Body.Close()
+			}
+		}
+	})
+	wg.Wait()
+	if failed.Load() != 0 {
+		t.Errorf("%d of 600 requests failed", failed.Load())
+	}
+	if total := a.hits.Load() + b.hits.Load() + c.hits.Load(); total != 600 {
+		t.Errorf("backends saw %d requests, want 600", total)
+	}
+}
