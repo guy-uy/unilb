@@ -9,11 +9,16 @@
 //	PUT  /backends/{name}/lock             -> lock / unlock      {"locked": true}
 //	GET  /control                          -> mode, pending suggestions, history
 //	PUT  /control/mode                     -> change the mode    {"mode": "auto"}
+//	PUT  /control/policy                   -> AI policy text     {"policy": "..."}
 //	POST /control/suggestions/{id}/approve -> apply a pending suggestion
+//	POST /control/suggestions/{id}/reject  -> discard a pending suggestion
+//	GET  /                                 -> the web dashboard
 package admin
 
 import (
+	"embed"
 	"encoding/json"
+	"io/fs"
 	"log"
 	"net/http"
 	"strconv"
@@ -26,6 +31,8 @@ import (
 type BackendInfo struct {
 	Name         string            `json:"name"`
 	URL          string            `json:"url"`
+	Platform     string            `json:"platform,omitempty"`
+	Notes        string            `json:"notes,omitempty"`
 	Healthy      bool              `json:"healthy"`
 	Locked       bool              `json:"locked"`
 	Weight       int               `json:"weight"`        // set by you
@@ -33,6 +40,12 @@ type BackendInfo struct {
 	SharePercent float64           `json:"share_percent"` // % of traffic it gets right now
 	Stats        balancer.Snapshot `json:"stats"`
 }
+
+// uiFiles is the web dashboard. go:embed copies these files INTO the
+// compiled binary, so the load balancer is still a single file to deploy.
+//
+//go:embed ui
+var uiFiles embed.FS
 
 // NewHandler returns the admin API as an http.Handler.
 func NewHandler(backends []*balancer.Backend, ctrl *control.Controller) http.Handler {
@@ -59,6 +72,8 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller) http.Han
 			out = append(out, BackendInfo{
 				Name:         b.Name,
 				URL:          b.URL.String(),
+				Platform:     b.Platform,
+				Notes:        b.Notes,
 				Healthy:      b.Healthy(),
 				Locked:       b.Locked(),
 				Weight:       b.Weight(),
@@ -149,15 +164,66 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller) http.Han
 		}
 		writeJSON(w, http.StatusOK, d)
 	})
+	mux.HandleFunc("POST /control/suggestions/{id}/reject", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.Atoi(r.PathValue("id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "id must be a number")
+			return
+		}
+		if err := ctrl.Reject(id); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("PUT /control/policy", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Policy *string `json:"policy"`
+		}
+		if !readJSON(w, r, &body) || body.Policy == nil {
+			writeError(w, http.StatusBadRequest, `body must be {"policy": "..."}`)
+			return
+		}
+		if len(*body.Policy) > maxPolicy {
+			writeError(w, http.StatusBadRequest, "policy is too long (max 2000 characters): keep it short and specific")
+			return
+		}
+		ctrl.SetPolicy(*body.Policy)
+		writeJSON(w, http.StatusOK, map[string]string{"policy": *body.Policy})
+	})
 
-	return mux
+	ui, _ := fs.Sub(uiFiles, "ui") // serve ui/index.html as "/", not "/ui/"
+	mux.Handle("GET /", http.FileServerFS(ui))
+
+	// CrossOriginProtection blocks "cross-site request forgery" (CSRF): a
+	// malicious website you visit can't make YOUR browser click Approve or
+	// change weights here. Browsers label every request with where it comes
+	// from (Sec-Fetch-Site / Origin headers); changes from other sites are refused.
+	return securityHeaders(http.NewCrossOriginProtection().Handler(mux))
 }
+
+// securityHeaders tells browsers to be strict with this page: only load
+// scripts from here (no injected scripts), never sniff file types, and never
+// show the dashboard inside another site's frame (that's "clickjacking").
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// maxPolicy limits the policy text: a long policy slows the model down and
+// small models follow short, specific instructions better anyway.
+const maxPolicy = 2000
 
 // readJSON decodes a small JSON body into v. It reports false if the body is invalid.
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
-	// Limit the body to 1 KB: an admin API never needs more, and it stops
+	// Limit the body to 4 KB: an admin API never needs more, and it stops
 	// someone sending a huge body to eat our memory.
-	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	return json.NewDecoder(r.Body).Decode(v) == nil
 }
 

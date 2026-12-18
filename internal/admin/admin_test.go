@@ -127,3 +127,51 @@ func TestSetWeightErrors(t *testing.T) {
 		t.Errorf("POST /backends: status %d, want 405", rec.Code)
 	}
 }
+
+func TestPolicyAndReject(t *testing.T) {
+	_, h, ctrl := setupWithControl()
+
+	if rec := do(h, "PUT", "/control/policy", `{"policy": "keep home machines light at night"}`); rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if got := ctrl.Status().Policy; got != "keep home machines light at night" {
+		t.Errorf("policy = %q", got)
+	}
+	if rec := do(h, "PUT", "/control/policy", `{}`); rec.Code != 400 {
+		t.Errorf("missing policy: status %d, want 400", rec.Code)
+	}
+	long := strings.Repeat("x", 2001)
+	if rec := do(h, "PUT", "/control/policy", `{"policy": "`+long+`"}`); rec.Code != 400 {
+		t.Errorf("too long: status %d, want 400", rec.Code)
+	}
+	if rec := do(h, "POST", "/control/suggestions/42/reject", ""); rec.Code != 409 {
+		t.Errorf("unknown suggestion: status %d, want 409", rec.Code)
+	}
+}
+
+func TestDashboardServed(t *testing.T) {
+	_, h := setup()
+	rec := do(h, "GET", "/", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Universal LB") {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if rec.Header().Get("Content-Security-Policy") == "" {
+		t.Error("missing Content-Security-Policy header")
+	}
+	if rec := do(h, "GET", "/app.js", ""); rec.Code != 200 {
+		t.Errorf("app.js: status %d", rec.Code)
+	}
+}
+
+// A browser request from another website must not be able to change anything.
+func TestCrossSiteRequestBlocked(t *testing.T) {
+	_, h, ctrl := setupWithControl()
+	req := httptest.NewRequest("PUT", "/control/mode", strings.NewReader(`{"mode": "auto"}`))
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || ctrl.Status().Mode != control.ModeSuggest {
+		t.Errorf("status %d, mode %s: cross-site change should be refused", rec.Code, ctrl.Status().Mode)
+	}
+}

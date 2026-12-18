@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Universal LB</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="12" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M8 12h8.5M7.5 10.5 16.7 6M7.5 13.5l9.2 4.5"/></svg>
+      <span>Universal LB</span>
+    </div>
+    <div id="overall" class="status-pill" role="status"></div>
+    <div class="mode" role="radiogroup" aria-label="Control mode">
+      <span class="mode-label">AI control</span>
+      <div class="segmented" id="mode">
+        <button data-mode="off" role="radio">Off</button>
+        <button data-mode="suggest" role="radio">Suggest</button>
+        <button data-mode="auto" role="radio">Auto</button>
+      </div>
+    </div>
+  </header>
+
+  <section class="kpis" aria-label="Summary">
+    <div class="kpi"><span class="kpi-label">Requests / s</span><span class="kpi-value" id="kpi-rps">–</span></div>
+    <div class="kpi"><span class="kpi-label">Avg latency</span><span class="kpi-value" id="kpi-lat">–</span></div>
+    <div class="kpi"><span class="kpi-label">Error rate</span><span class="kpi-value" id="kpi-err">–</span></div>
+    <div class="kpi"><span class="kpi-label">Healthy backends</span><span class="kpi-value" id="kpi-healthy">–</span></div>
+  </section>
+
+  <main class="layout">
+    <div class="col-main">
+      <section class="card">
+        <div class="card-head">
+          <h2>Network</h2>
+          <span class="hint">Line thickness = share of traffic · moving dots = live requests</span>
+        </div>
+        <svg id="map" class="map" role="img" aria-label="Network map of the load balancer and its backends"></svg>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Backends</h2>
+          <span class="hint">Weight and lock are yours; the AI can only turn a backend down from your weight</span>
+        </div>
+        <div class="table-wrap">
+          <table class="backends">
+            <thead>
+              <tr>
+                <th>Backend</th><th>Traffic share</th><th>Latency (last 60s)</th>
+                <th class="num">Load</th><th>Weight</th><th>Lock</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <aside class="col-side">
+      <section class="card">
+        <div class="card-head">
+          <h2>AI advisor</h2>
+          <span class="hint" id="advisor-meta"></span>
+        </div>
+        <p class="advisor-name" id="advisor-name">–</p>
+        <p class="advisor-error" id="advisor-error" hidden></p>
+
+        <h3>Suggestions</h3>
+        <div id="pending" class="pending"></div>
+
+        <h3>Policy <span class="hint">plain English, optional</span></h3>
+        <form id="policy-form" class="policy">
+          <textarea id="policy" aria-label="AI policy, in plain English" rows="3" maxlength="2000" placeholder="e.g. Home machines are overflow only: between 23:00 and 07:00 keep them at low traffic."></textarea>
+          <div class="policy-actions">
+            <span class="hint" id="policy-state"></span>
+            <button type="submit" id="policy-save" class="btn" disabled>Save policy</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Activity</h2>
+          <span class="hint">changes and blocked suggestions</span>
+        </div>
+        <ol id="activity" class="activity"></ol>
+      </section>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" role="alert" hidden></div>
+  <div id="tooltip" class="tooltip" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
