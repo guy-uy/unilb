@@ -107,6 +107,35 @@ go run ./cmd/advisor-eval -runs 3 -advisors "rules,ollama:gemma4:e4b-it-qat@low,
 go run ./cmd/advisor-eval -prompt my-prompt.txt -advisors ollama:gemma4:e4b-it-qat@low   # try your own prompt
 ```
 
+### Time windows: computed in code (December 2026)
+
+Running the AI advisor in a container showed a new failure: at 18:17 the model
+said the policy "keep gpu-box low during business hours (09:00-18:00)" applied.
+Comparing times is arithmetic, so following the same rule as `latency_vs_others`,
+code now does it: `PolicyTimeWindows` finds every time range in the policy
+("09:00-18:00", "between 23:00 and 07:00", including ranges across midnight)
+and the prompt gets `policy_time_windows: [{"window": "09:00-18:00", "now_inside": false}]`.
+
+Three boundary scenarios were added (18:17, 06:55 and 07:20). On the 13 policy
+scenarios, 3 runs each, gemma4:e4b:
+
+| version | accuracy | harmful after Verify |
+|---|---|---|
+| before (model compares times itself) | 89.7% | 5.1% |
+| **`policy_time_windows` field (shipped)** | **92.3%** | **2.6%** |
+| mark written inside the policy text ("09:00-18:00 (now outside this window)") | 89.7% | 7.7% |
+
+The inline mark seemed more natural for the model, but it made things worse.
+That's why every prompt idea goes through the benchmark before it ships.
+The model still sometimes lowers the GPU box at 18:17. Decreasing is the safe
+direction, and in `suggest` mode a human approves it.
+
+Full run on all 34 scenarios (3 runs): rules 94.2% (100% numeric, 84.6% policy,
+1.9% harmful); gemma4:e4b 95.1% (96.9% numeric, 92.3% policy), 97.1% after
+Verify, 1.0% harmful after Verify. Both remaining numeric mistakes are safe
+ones: a "hold" instead of re-testing an idle backend, and a decrease citing a
+policy that doesn't exist, which Verify blocks.
+
 ## Feedback dataset
 
 In `suggest` mode every approval and rejection is appended to `control.feedback_file` (JSON lines: the observation the advisor saw, its suggestion, and your verdict). That is the dataset of *your* judgement:

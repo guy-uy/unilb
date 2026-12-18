@@ -9,7 +9,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -102,8 +104,9 @@ Decide like this:
 6. Anything else: hold. Never increase a backend at scale 100.
 7. If a policy is given, follow it as well: it can justify decreasing a backend that performs fine
    (for example because of its platform, its notes or the local_time), but never increasing a slow
-   or failing one. Check the hours carefully: 23:00-07:00 contains 23:40 and 02:15 but not 14:10;
-   09:00-18:00 contains 10:30 but not 20:15. Outside its hours, that part of the policy does not apply.
+   or failing one. policy_time_windows lists every time range in the policy with now_inside already
+   computed: trust it, don't compare times yourself. A part of the policy whose window has
+   now_inside false does not apply right now.
 
 Write the reason first (one short sentence for a human, quoting the numbers you used), then the action.
 
@@ -170,6 +173,7 @@ type promptInput struct {
 	Hour          *int            `json:"hour,omitempty"`
 	DayType       string          `json:"day_type,omitempty"` // weekday | weekend
 	Policy        string          `json:"policy,omitempty"`
+	TimeWindows   []TimeWindow    `json:"policy_time_windows,omitempty"`
 	Backends      []promptBackend `json:"backends"`
 	RecentChanges []promptChange  `json:"recent_changes,omitempty"`
 	Earlier       []promptInput   `json:"earlier_observations,omitempty"` // high effort only
@@ -207,6 +211,7 @@ func toPrompt(obs Observation) promptInput {
 		if d := obs.LocalTime[:3]; d == "Sat" || d == "Sun" {
 			in.DayType = "weekend"
 		}
+		in.TimeWindows = PolicyTimeWindows(obs.Policy, t.Hour()*60+t.Minute())
 	}
 	for _, b := range obs.Backends {
 		status := "ok"
@@ -402,4 +407,43 @@ func (o *Ollama) post(ctx context.Context, path string, body, out any) error {
 		return nil
 	}
 	return json.Unmarshal(raw, out)
+}
+
+// TimeWindow is a time range found in the policy, and whether "now" is in it.
+type TimeWindow struct {
+	Window    string `json:"window"` // e.g. "09:00-18:00"
+	NowInside bool   `json:"now_inside"`
+}
+
+// timeRange matches "09:00-18:00", "9:00 to 18:00", "between 23:00 and 07:00"...
+var timeRange = regexp.MustCompile(`(\d{1,2}):(\d{2})\s*(?:-|–|—|to|and|until)\s*(\d{1,2}):(\d{2})`)
+
+// PolicyTimeWindows finds the time ranges in a policy and checks whether
+// nowMinute (minutes since midnight) is inside each one. Comparing times is
+// arithmetic, and small models get it wrong near the edges (they said 18:17
+// is inside 09:00-18:00), so code does it: same lesson as latency_vs_others.
+// Measured on the 13 policy scenarios: accuracy 89.7% -> 92.3%, harmful
+// after Verify 5.1% -> 2.6%. Writing the mark inside the policy text instead
+// ("09:00-18:00 (now outside this window)") was tried and was worse (7.7%).
+func PolicyTimeWindows(policy string, nowMinute int) []TimeWindow {
+	var out []TimeWindow
+	for _, m := range timeRange.FindAllStringSubmatch(policy, -1) {
+		n := make([]int, 4)
+		for i := range n {
+			n[i], _ = strconv.Atoi(m[i+1])
+		}
+		if n[0] > 24 || n[1] > 59 || n[2] > 24 || n[3] > 59 {
+			continue // not a time
+		}
+		start, end := n[0]*60+n[1], n[2]*60+n[3]
+		inside := nowMinute >= start && nowMinute < end
+		if start > end { // crosses midnight, e.g. 23:00-07:00
+			inside = nowMinute >= start || nowMinute < end
+		}
+		out = append(out, TimeWindow{
+			Window:    fmt.Sprintf("%02d:%02d-%02d:%02d", n[0], n[1], n[2], n[3]),
+			NowInside: inside,
+		})
+	}
+	return out
 }

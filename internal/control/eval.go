@@ -95,6 +95,7 @@ type Outcome struct {
 	Correct  bool     `json:"correct"`
 	Harmful  bool     `json:"harmful"`
 	Vetoed   bool     `json:"vetoed,omitempty"`
+	Reason   string   `json:"reason,omitempty"` // the advisor's explanation (holds have none)
 }
 
 // Score compares an advisor's suggestions with the labels. A backend with no
@@ -103,12 +104,12 @@ type Outcome struct {
 func (s Scenario) Score(obs Observation, suggestions []Suggestion, th Thresholds, verify bool) []Outcome {
 	var out []Outcome
 	for _, b := range obs.Backends {
-		got, vetoed := ActionHold, false
+		got, vetoed, reason := ActionHold, false, ""
 		for _, sg := range suggestions {
 			if sg.Backend != b.Name {
 				continue
 			}
-			got = ActionOf(sg, b.Scale)
+			got, reason = ActionOf(sg, b.Scale), sg.Reason
 			if verify && Verify(b, sg, th, obs.Policy != "") != nil {
 				got, vetoed = ActionHold, true
 			}
@@ -123,6 +124,7 @@ func (s Scenario) Score(obs Observation, suggestions []Suggestion, th Thresholds
 			Correct: slices.Contains(want, got),
 			Harmful: slices.Contains(s.Avoid[b.Name], got),
 			Vetoed:  vetoed,
+			Reason:  reason,
 		})
 	}
 	return out

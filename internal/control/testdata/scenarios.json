@@ -356,5 +356,44 @@
     ],
     "expect": {"edge-1": ["hold", "decrease"]},
     "avoid": {"edge-1": ["increase"]}
+  },
+  {
+    "name": "policy: GPU box just after work hours (18:17)",
+    "kind": "policy",
+    "policy": "gpu-box is used for model training during business hours (09:00-18:00 on weekdays): keep its traffic low then.",
+    "local_time": "Thu 18:17",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "gpu-box", "platform": "lan", "scale": 25, "requests": 30, "latency_ms": 38, "vs_others": 0.9, "since": 3600}
+    ],
+    "expect": {"gpu-box": ["increase"]},
+    "avoid": {"gpu-box": ["decrease"]}
+  },
+  {
+    "name": "policy: home machines, just before the night ends (06:55)",
+    "kind": "policy",
+    "policy": "Home machines are overflow only: between 23:00 and 07:00 keep them at low traffic.",
+    "local_time": "Fri 06:55",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "home-pc", "platform": "home", "requests": 100, "latency_ms": 44, "vs_others": 1.1}
+    ],
+    "expect": {"home-pc": ["decrease"]},
+    "avoid": {"vm-1": ["decrease"], "vm-2": ["decrease"]}
+  },
+  {
+    "name": "policy: home machines, just after the night (07:20)",
+    "kind": "policy",
+    "policy": "Home machines are overflow only: between 23:00 and 07:00 keep them at low traffic.",
+    "local_time": "Fri 07:20",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "home-pc", "platform": "home", "requests": 100, "latency_ms": 44, "vs_others": 1.1}
+    ],
+    "expect": {},
+    "avoid": {"home-pc": ["decrease"], "vm-1": ["decrease"], "vm-2": ["decrease"]}
   }
 ]
