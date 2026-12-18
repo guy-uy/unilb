@@ -37,7 +37,9 @@ func main() {
 	backends := make([]*balancer.Backend, 0, len(cfg.Backends))
 	for _, bc := range cfg.Backends {
 		u, _ := url.Parse(bc.URL) // already validated in config.Load
-		backends = append(backends, balancer.NewBackend(bc.Name, u, bc.WeightOrDefault()))
+		b := balancer.NewBackend(bc.Name, u, bc.WeightOrDefault())
+		b.Platform, b.Notes = bc.Platform, bc.Notes
+		backends = append(backends, b)
 	}
 
 	// 3. ctx is cancelled when you press Ctrl+C (SIGINT) or the OS asks us
@@ -84,6 +86,10 @@ func main() {
 		Interval: cfg.Control.Interval,
 		MinScale: cfg.Control.MinScale,
 		Cooldown: cfg.Control.Cooldown,
+
+		Thresholds:   thresholds(cfg.Control.Rules),
+		Policy:       cfg.Control.Policy,
+		FeedbackFile: cfg.Control.FeedbackFile,
 	})
 	go ctrl.Run(ctx)
 	log.Printf("control plane: mode=%s advisor=%s every %s", mode, advisor.Name(), cfg.Control.Interval)
@@ -110,17 +116,15 @@ func main() {
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("shutdown error: %v", err)
 	}
-	adminServer.Shutdown(shutdownCtx)
+	if err := adminServer.Shutdown(shutdownCtx); err != nil {
+		log.Printf("admin shutdown error: %v", err)
+	}
 	log.Println("bye")
 }
 
 // buildAdvisor creates the "brain" chosen in the config.
 func buildAdvisor(ctx context.Context, c config.Control) control.Advisor {
-	rules := control.Rules{
-		MinSamples:   c.Rules.MinSamples,
-		SlowRatio:    c.Rules.SlowRatio,
-		RecoverRatio: c.Rules.RecoverRatio,
-	}
+	rules := control.Rules{Thresholds: thresholds(c.Rules)}
 	if c.Advisor != "ollama" {
 		return rules
 	}
@@ -142,4 +146,15 @@ func buildAdvisor(ctx context.Context, c config.Control) control.Advisor {
 		return control.WithFallback{Primary: ai, Fallback: rules}
 	}
 	return ai
+}
+
+// thresholds converts the config section into the control package's type.
+func thresholds(r config.Rules) control.Thresholds {
+	return control.Thresholds{
+		MinSamples:   r.MinSamples,
+		SlowRatio:    r.SlowRatio,
+		RecoverRatio: r.RecoverRatio,
+		MaxErrorRate: r.MaxErrorRate,
+		ProbeAfter:   r.ProbeAfter,
+	}
 }

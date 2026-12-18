@@ -11,6 +11,12 @@ type Backend struct {
 	Name string
 	URL  *url.URL
 
+	// Platform and Notes describe the machine for the AI advisor, e.g.
+	// Platform "home", Notes "friend's laptop, often off at night".
+	// Set once at startup, never changed, so no atomics needed.
+	Platform string
+	Notes    string
+
 	// healthy is read by every request (many goroutines at once) and written
 	// by the health checker. atomic.Bool makes those reads and writes safe
 	// without a lock: each one is a single, indivisible CPU operation.

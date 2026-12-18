@@ -142,7 +142,7 @@ func (c *Checker) probe(ctx context.Context, b *balancer.Backend) bool {
 		return false // connection refused, timeout, etc.
 	}
 	// Read and close the body so the connection can be reused for the next check.
-	io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, resp.Body) // errors don't matter: we only want the connection back
 	resp.Body.Close()
 
 	return resp.StatusCode >= 200 && resp.StatusCode < 300

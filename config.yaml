@@ -12,16 +12,22 @@ algorithm: weighted_round_robin
 # The servers that do the real work.
 # weight = share of traffic. Here server-1 gets 3 of every 5 requests.
 # Leave weight out for 1. Set it to 0 to "drain" a server (no new traffic).
+# platform and notes are optional: they describe the machine to the AI advisor
+# (cloud, home, lan, friend...), so a policy like "home machines only at night" works.
 backends:
   - name: server-1
     url: http://localhost:9001
     weight: 3
+    platform: cloud
   - name: server-2
     url: http://localhost:9002
     weight: 1
+    platform: cloud
   - name: server-3
     url: http://localhost:9003
     weight: 1
+    platform: home
+    notes: "old desktop at home, shared with family"
 
 health_check:
   path: /health            # URL the LB calls on each backend
@@ -48,11 +54,22 @@ control:
 
   # The "brain" that makes the suggestions:
   #   rules  - simple if-statements, no install needed
-  #   ollama - a local AI model (free, private). Install https://ollama.com, then: ollama pull llama3.2
+  #   ollama - a local AI model (free, private). Install https://ollama.com, then: ollama pull MODEL
+  # Whatever the brain says, every suggestion is checked against the numbers
+  # (vetoed if it contradicts them) and then by the guardrails above.
   advisor: ollama
+
+  # Optional plain-English rules for the AI (it can't be expressed with numbers).
+  # Example: "Home machines are overflow only: between 23:00 and 07:00 keep them at low traffic."
+  policy: ""
+
+  # Every suggestion you approve or reject is saved here: a dataset of YOUR
+  # judgement, to evaluate (or one day fine-tune) the AI. "" turns it off.
+  feedback_file: data/feedback.jsonl
+
   ollama:
     url: http://127.0.0.1:11434
-    model: llama3.2        # any model you've pulled; bigger = smarter but slower
+    model: llama3.2        # any model you've pulled; see docs/ai-advisor.md for benchmark results
     effort: low            # low: answer directly (any model)
                            # medium: think first (needs a thinking model, e.g. qwen3)
                            # high: think + look at the last few observations too
@@ -63,6 +80,8 @@ control:
     min_samples: 10        # requests needed in a window before judging a backend
     slow_ratio: 3          # "slow" = 3x slower than the other backends
     recover_ratio: 1.5     # "normal again" = within 1.5x of the others
+    max_error_rate: 0.2    # "failing" = 20% or more of its requests failed
+    probe_after: 60s       # a turned-down backend with no traffic is re-tested after this long
 
 admin:
   # Control panel API. 127.0.0.1 = only reachable from this machine.

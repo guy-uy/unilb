@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,11 +23,14 @@ type fakeOllama struct {
 }
 
 func newFakeOllama(t *testing.T) *fakeOllama {
-	f := &fakeOllama{status: 200, answer: `{"suggestions": []}`, capabilities: []string{"completion"}}
+	f := &fakeOllama{status: 200, answer: `{"decisions": []}`, capabilities: []string{"completion"}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/chat":
-			json.NewDecoder(r.Body).Decode(&f.lastRequest)
+			if err := json.NewDecoder(r.Body).Decode(&f.lastRequest); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 			w.WriteHeader(f.status)
 			if f.status != 200 {
 				json.NewEncoder(w).Encode(map[string]string{"error": "model exploded"})
@@ -50,9 +54,11 @@ func testObs() Observation {
 	}}
 }
 
-func TestOllamaParsesSuggestions(t *testing.T) {
+func TestOllamaParsesDecisions(t *testing.T) {
 	f := newFakeOllama(t)
-	f.answer = `{"suggestions": [{"backend": "server-2", "scale": 50, "reason": "20x slower"}]}`
+	f.answer = `{"decisions": [
+		{"backend": "server-1", "action": "hold", "reason": "normal"},
+		{"backend": "server-2", "action": "decrease", "reason": "20x slower"}]}`
 	o := NewOllama(f.srv.URL, "llama3.2", EffortLow, 5*time.Second)
 
 	got, err := o.Advise(context.Background(), testObs())
@@ -77,32 +83,39 @@ func TestOllamaParsesSuggestions(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, `"server-2"`) {
 		t.Error("the observation wasn't sent to the model")
 	}
+	if !strings.Contains(fmt.Sprint(req.Format), "enum") {
+		t.Error("the schema should restrict actions with an enum")
+	}
 }
 
 func TestOllamaEffortControlsThinkingAndHistory(t *testing.T) {
 	f := newFakeOllama(t)
 	o := NewOllama(f.srv.URL, "qwen3", EffortHigh, 5*time.Second)
 
-	o.Advise(context.Background(), testObs())
+	if _, err := o.Advise(context.Background(), testObs()); err != nil {
+		t.Fatal(err)
+	}
 	if !f.lastRequest.Think {
 		t.Error("high effort should turn thinking on")
 	}
-	if strings.Contains(f.lastRequest.Messages[1].Content, `"earlier"`) {
+	if strings.Contains(f.lastRequest.Messages[1].Content, `"earlier_observations"`) {
 		t.Error("first call has no history yet")
 	}
-	o.Advise(context.Background(), testObs())
-	if !strings.Contains(f.lastRequest.Messages[1].Content, `"earlier"`) {
+	if _, err := o.Advise(context.Background(), testObs()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.lastRequest.Messages[1].Content, `"earlier_observations"`) {
 		t.Error("high effort should include earlier observations")
 	}
 }
 
-func TestOllamaDropsBadSuggestions(t *testing.T) {
+func TestOllamaDropsBadDecisions(t *testing.T) {
 	f := newFakeOllama(t)
-	f.answer = `{"suggestions": [
-		{"backend": "server-9", "scale": 50, "reason": "made-up backend"},
-		{"backend": "server-1", "scale": 100, "reason": "no actual change"},
-		{"backend": "server-2", "scale": 50, "reason": ""},
-		{"backend": "server-2", "scale": 25, "reason": "duplicate"}
+	f.answer = `{"decisions": [
+		{"backend": "server-9", "action": "decrease", "reason": "made-up backend"},
+		{"backend": "server-1", "action": "increase", "reason": "already at 100: no actual change"},
+		{"backend": "server-2", "action": "decrease", "reason": ""},
+		{"backend": "server-2", "action": "increase", "reason": "duplicate"}
 	]}`
 	o := NewOllama(f.srv.URL, "llama3.2", EffortLow, 5*time.Second)
 
@@ -190,10 +203,26 @@ func TestFallback(t *testing.T) {
 // The model must not be able to pretend a suggestion came from another advisor.
 func TestOllamaCannotFakeSource(t *testing.T) {
 	f := newFakeOllama(t)
-	f.answer = `{"suggestions": [{"backend": "server-2", "scale": 50, "reason": "x", "Source": "rules"}]}`
+	f.answer = `{"decisions": [{"backend": "server-2", "action": "decrease", "reason": "x", "Source": "rules"}]}`
 	o := NewOllama(f.srv.URL, "llama3.2", EffortLow, 5*time.Second)
 	got, _ := o.Advise(context.Background(), testObs())
 	if len(got) != 1 || got[0].Source != o.Name() {
 		t.Errorf("got %+v, want source %q", got, o.Name())
+	}
+}
+
+func TestPromptTimeHints(t *testing.T) {
+	for local, want := range map[string]struct {
+		hour int
+		day  string
+	}{"Wed 23:40": {23, "weekday"}, "Sun 07:05": {7, "weekend"}} {
+		in := toPrompt(Observation{LocalTime: local})
+		if in.Hour == nil || *in.Hour != want.hour || in.DayType != want.day {
+			t.Errorf("%s: hour=%v day=%q", local, in.Hour, in.DayType)
+		}
+	}
+	// The schema must ask for the reason BEFORE the action.
+	if r, a := strings.Index(string(responseSchema), `"reason"`), strings.Index(string(responseSchema), `"action"`); r < 0 || a < r {
+		t.Error("reason should come before action in the schema")
 	}
 }

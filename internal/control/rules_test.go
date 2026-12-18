@@ -2,66 +2,137 @@ package control
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 )
 
-var testRules = Rules{MinSamples: 10, SlowRatio: 3, RecoverRatio: 1.5}
+var testThresholds = Thresholds{MinSamples: 10, SlowRatio: 3, RecoverRatio: 1.5, MaxErrorRate: 0.2, ProbeAfter: time.Minute}
 
-func view(name string, latency float64, scale int, requests int64) BackendView {
-	return BackendView{Name: name, Healthy: true, Weight: 1, Scale: scale, Requests: requests, AvgLatencyMs: latency}
-}
-
-func advise(t *testing.T, views ...BackendView) []Suggestion {
+func loadScenarios(t *testing.T) []Scenario {
 	t.Helper()
-	out, err := testRules.Advise(context.Background(), Observation{Backends: views})
+	sc, err := LoadScenarios("testdata/scenarios.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return out
+	if len(sc) < 25 {
+		t.Fatalf("only %d scenarios", len(sc))
+	}
+	return sc
 }
 
-func TestRulesAllNormal(t *testing.T) {
-	if got := advise(t, view("a", 50, 100, 50), view("b", 60, 100, 50), view("c", 55, 100, 50)); len(got) != 0 {
-		t.Errorf("got %+v, want no suggestions", got)
+// The rules must get every numeric scenario right. (Policy scenarios need
+// language understanding: that's what the AI advisor is for.)
+func TestRulesPassNumericScenarios(t *testing.T) {
+	rules := Rules{Thresholds: testThresholds}
+	for _, sc := range loadScenarios(t) {
+		if sc.Kind != "numeric" {
+			continue
+		}
+		obs := sc.Observation(testThresholds, t0)
+		got, err := rules.Advise(context.Background(), obs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range sc.Score(obs, got, testThresholds, false) {
+			if !o.Correct || o.Harmful {
+				t.Errorf("%s / %s: got %s, want one of %v", sc.Name, o.Backend, o.Got, o.Want)
+			}
+		}
 	}
 }
 
-func TestRulesSlowBackendHalved(t *testing.T) {
-	got := advise(t, view("a", 50, 100, 50), view("b", 1000, 100, 50), view("c", 50, 100, 50))
-	if len(got) != 1 || got[0].Backend != "b" || got[0].Scale != 50 {
-		t.Errorf("got %+v, want b -> 50", got)
+// The verifier and the rules use the same thresholds, so the verifier must
+// never veto the rules. Otherwise the fallback could be silently blocked.
+func TestVerifyNeverVetoesRules(t *testing.T) {
+	rules := Rules{Thresholds: testThresholds}
+	for _, sc := range loadScenarios(t) {
+		obs := sc.Observation(testThresholds, t0)
+		got, _ := rules.Advise(context.Background(), obs)
+		for _, s := range got {
+			v, _ := viewOf(obs, s.Backend)
+			if err := Verify(v, s, testThresholds, obs.Policy != ""); err != nil {
+				t.Errorf("%s: verifier vetoed the rules: %v", sc.Name, err)
+			}
+		}
 	}
 }
 
-// With only 2 backends, comparing to "the others" still works.
-func TestRulesTwoBackends(t *testing.T) {
-	got := advise(t, view("a", 50, 100, 50), view("b", 1000, 100, 50))
-	if len(got) != 1 || got[0].Backend != "b" {
-		t.Errorf("got %+v, want only b flagged", got)
+// The labels must be consistent with the verifier: an action we call
+// "correct" must never be one the verifier blocks.
+func TestLabelsAgreeWithVerify(t *testing.T) {
+	for _, sc := range loadScenarios(t) {
+		obs := sc.Observation(testThresholds, t0)
+		for _, b := range obs.Backends {
+			for _, a := range sc.Expect[b.Name] {
+				if a == ActionHold {
+					continue
+				}
+				s := Suggestion{Backend: b.Name, Scale: ScaleFor(a, b.Scale)}
+				if s.Scale == b.Scale {
+					continue // e.g. "increase" at 100%: nothing to verify
+				}
+				if err := Verify(b, s, testThresholds, obs.Policy != ""); err != nil {
+					t.Errorf("%s: label %s for %s is vetoed: %v", sc.Name, a, b.Name, err)
+				}
+			}
+		}
 	}
 }
 
-func TestRulesRecovered(t *testing.T) {
-	got := advise(t, view("a", 50, 100, 50), view("b", 60, 25, 50))
-	if len(got) != 1 || got[0].Backend != "b" || got[0].Scale != 50 {
-		t.Errorf("got %+v, want b 25 -> 50", got)
+func TestVerify(t *testing.T) {
+	base := BackendView{Name: "x", Healthy: true, Scale: 50, Requests: 100, EnoughData: true, LatencyVsOthers: 1, LatencyTrend: "stable", SecondsSinceChange: -1}
+	up := Suggestion{Backend: "x", Scale: 100}
+	down := Suggestion{Backend: "x", Scale: 25}
+
+	tests := []struct {
+		name   string
+		change func(*BackendView)
+		s      Suggestion
+		policy bool
+		vetoed string // part of the veto message, "" = allowed
+	}{
+		{"raise a normal backend", nil, up, false, ""},
+		{"raise a failing backend", func(b *BackendView) { b.ErrorRate = 0.5 }, up, false, "failing"},
+		{"raise a slow backend", func(b *BackendView) { b.LatencyVsOthers = 6 }, up, false, "slower"},
+		{"raise a slow but recovering backend", func(b *BackendView) { b.LatencyVsOthers = 6; b.LatencyTrend = "falling" }, up, false, "slower"},
+		{"raise a bit-slower backend", func(b *BackendView) { b.LatencyVsOthers = 2 }, up, false, "still 2.0x"},
+		{"raise a bit-slower backend, policy set", func(b *BackendView) { b.LatencyVsOthers = 2 }, up, true, "still 2.0x"},
+		{"raise with no data, never changed", func(b *BackendView) { b.EnoughData = false }, up, false, ""},
+		{"raise with no data, just changed", func(b *BackendView) { b.EnoughData = false; b.SecondsSinceChange = 10 }, up, false, "too little data"},
+		{"lower a normal backend", nil, down, false, "normally"},
+		{"lower a normal backend, policy set", nil, down, true, ""},
+		{"lower a slow backend", func(b *BackendView) { b.LatencyVsOthers = 6 }, down, false, ""},
+		{"lower with no data", func(b *BackendView) { b.EnoughData = false }, down, false, "not enough evidence"},
+		{"lower a backend with some errors", func(b *BackendView) { b.ErrorRate = 0.12 }, down, false, ""},
+	}
+	for _, tt := range tests {
+		b := base
+		if tt.change != nil {
+			tt.change(&b)
+		}
+		err := Verify(b, tt.s, testThresholds, tt.policy)
+		switch {
+		case tt.vetoed == "" && err != nil:
+			t.Errorf("%s: unexpected veto: %v", tt.name, err)
+		case tt.vetoed != "" && (err == nil || !strings.Contains(err.Error(), tt.vetoed)):
+			t.Errorf("%s: err = %v, want a veto mentioning %q", tt.name, err, tt.vetoed)
+		}
 	}
 }
 
-func TestRulesProbeWhenNoData(t *testing.T) {
-	// b was turned down and got only 2 requests: too few to judge, so raise it to re-test.
-	got := advise(t, view("a", 50, 100, 50), view("b", 1000, 20, 2))
-	if len(got) != 1 || got[0].Backend != "b" || got[0].Scale != 40 {
-		t.Errorf("got %+v, want b 20 -> 40", got)
+func TestScaleFor(t *testing.T) {
+	cases := []struct {
+		a        Action
+		from, to int
+	}{
+		{ActionDecrease, 100, 50}, {ActionDecrease, 25, 12},
+		{ActionIncrease, 25, 50}, {ActionIncrease, 80, 100}, {ActionIncrease, 100, 100},
+		{ActionHold, 40, 40},
 	}
-}
-
-func TestRulesSkipsLockedAndDown(t *testing.T) {
-	locked := view("b", 1000, 100, 50)
-	locked.Locked = true
-	down := view("c", 1000, 100, 50)
-	down.Healthy = false
-	if got := advise(t, view("a", 50, 100, 50), locked, down); len(got) != 0 {
-		t.Errorf("got %+v, want nothing", got)
+	for _, c := range cases {
+		if got := ScaleFor(c.a, c.from); got != c.to {
+			t.Errorf("ScaleFor(%s, %d) = %d, want %d", c.a, c.from, got, c.to)
+		}
 	}
 }

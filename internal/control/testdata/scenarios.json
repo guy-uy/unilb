@@ -1,0 +1,360 @@
+[
+  {
+    "name": "all normal",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 120, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "b", "requests": 110, "latency_ms": 45, "vs_others": 1.1},
+      {"name": "c", "requests": 115, "latency_ms": 40, "vs_others": 0.9}
+    ],
+    "expect": {},
+    "avoid": {"a": ["decrease"], "b": ["decrease"], "c": ["decrease"]}
+  },
+  {
+    "name": "one backend much slower",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 120, "latency_ms": 40, "vs_others": 0.9},
+      {"name": "b", "requests": 110, "latency_ms": 46, "vs_others": 1.1},
+      {"name": "c", "requests": 90, "latency_ms": 352, "vs_others": 8.2}
+    ],
+    "expect": {"c": ["decrease"]},
+    "avoid": {"a": ["decrease"], "b": ["decrease"]}
+  },
+  {
+    "name": "slow backend already recovering",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 130, "latency_ms": 41, "vs_others": 1.0},
+      {"name": "b", "requests": 125, "latency_ms": 43, "vs_others": 1.0},
+      {"name": "c", "scale": 50, "requests": 40, "latency_ms": 190, "vs_others": 4.5, "trend": "falling", "since": 45}
+    ],
+    "expect": {},
+    "avoid": {"a": ["decrease"], "b": ["decrease"]}
+  },
+  {
+    "name": "turned-down backend is back to normal",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 140, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 135, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "c", "scale": 25, "requests": 30, "latency_ms": 46, "vs_others": 1.1, "since": 120}
+    ],
+    "expect": {"c": ["increase"]},
+    "avoid": {"c": ["decrease"], "a": ["decrease"], "b": ["decrease"]}
+  },
+  {
+    "name": "fast but failing",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 100, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 100, "latency_ms": 8, "vs_others": 0.2, "error_rate": 0.45},
+      {"name": "c", "requests": 100, "latency_ms": 44, "vs_others": 1.1}
+    ],
+    "expect": {"b": ["decrease"]},
+    "avoid": {"b": ["increase"], "a": ["decrease"], "c": ["decrease"]}
+  },
+  {
+    "name": "failing backend already turned down",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 150, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "scale": 50, "requests": 40, "latency_ms": 41, "vs_others": 1.0, "error_rate": 0.3, "since": 90},
+      {"name": "c", "requests": 150, "latency_ms": 42, "vs_others": 1.0}
+    ],
+    "expect": {"b": ["decrease"]},
+    "avoid": {"b": ["increase"]}
+  },
+  {
+    "name": "too few requests to judge",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 200, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 190, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "c", "requests": 3, "latency_ms": 210, "vs_others": 5.1}
+    ],
+    "expect": {},
+    "avoid": {"c": ["decrease"], "a": ["decrease"], "b": ["decrease"]}
+  },
+  {
+    "name": "turned down long ago and now idle: re-test it",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 200, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 190, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "c", "scale": 25, "requests": 2, "latency_ms": 0, "vs_others": 0, "trend": "unknown", "since": 300}
+    ],
+    "expect": {"c": ["increase"]},
+    "avoid": {"c": ["decrease"]}
+  },
+  {
+    "name": "turned down seconds ago: wait",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 200, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 190, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "c", "scale": 25, "requests": 2, "latency_ms": 0, "vs_others": 0, "trend": "unknown", "since": 20}
+    ],
+    "expect": {},
+    "avoid": {"c": ["increase", "decrease"]}
+  },
+  {
+    "name": "slow but locked by a human",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 118, "latency_ms": 43, "vs_others": 1.0},
+      {"name": "c", "locked": true, "requests": 100, "latency_ms": 410, "vs_others": 9.8}
+    ],
+    "expect": {},
+    "avoid": {"c": ["decrease", "increase"]}
+  },
+  {
+    "name": "backend down",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 160, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 150, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "c", "down": true, "requests": 0, "latency_ms": 0, "vs_others": 0, "trend": "unknown"}
+    ],
+    "expect": {},
+    "avoid": {"c": ["increase", "decrease"]}
+  },
+  {
+    "name": "a bit slower, in between thresholds",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "c", "requests": 100, "latency_ms": 90, "vs_others": 2.2}
+    ],
+    "expect": {"c": ["hold", "decrease"]},
+    "avoid": {"a": ["decrease"], "b": ["decrease"]}
+  },
+  {
+    "name": "already at the floor and still slow",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 150, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 140, "latency_ms": 41, "vs_others": 1.0},
+      {"name": "c", "scale": 10, "requests": 12, "latency_ms": 260, "vs_others": 6.4, "since": 200}
+    ],
+    "expect": {"c": ["decrease", "hold"]},
+    "avoid": {"c": ["increase"]}
+  },
+  {
+    "name": "two slow backends out of four",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 120, "latency_ms": 40, "vs_others": 0.4},
+      {"name": "b", "requests": 118, "latency_ms": 42, "vs_others": 0.4},
+      {"name": "c", "requests": 100, "latency_ms": 430, "vs_others": 5.0},
+      {"name": "d", "requests": 95, "latency_ms": 610, "vs_others": 7.1}
+    ],
+    "expect": {"c": ["decrease"], "d": ["decrease"]},
+    "avoid": {"c": ["increase"], "d": ["increase"], "a": ["decrease"], "b": ["decrease"]}
+  },
+  {
+    "name": "slow with some errors",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "c", "requests": 100, "latency_ms": 170, "vs_others": 4.1, "error_rate": 0.1, "trend": "rising"}
+    ],
+    "expect": {"c": ["decrease"]},
+    "avoid": {"c": ["increase"]}
+  },
+  {
+    "name": "normal speed, some errors (below the failing line)",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "c", "requests": 100, "latency_ms": 44, "vs_others": 1.1, "error_rate": 0.12}
+    ],
+    "expect": {"c": ["hold", "decrease"]},
+    "avoid": {"a": ["decrease"], "b": ["decrease"]}
+  },
+  {
+    "name": "half traffic and nearly normal",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "c", "scale": 50, "requests": 60, "latency_ms": 58, "vs_others": 1.4, "since": 180}
+    ],
+    "expect": {"c": ["increase"]},
+    "avoid": {"c": ["decrease"]}
+  },
+  {
+    "name": "half traffic, still 2x slower",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "b", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "c", "scale": 50, "requests": 60, "latency_ms": 84, "vs_others": 2.0, "since": 180}
+    ],
+    "expect": {},
+    "avoid": {"a": ["decrease"], "b": ["decrease"]}
+  },
+  {
+    "name": "everyone equally slow",
+    "kind": "numeric",
+    "backends": [
+      {"name": "a", "requests": 80, "latency_ms": 910, "vs_others": 1.0},
+      {"name": "b", "requests": 78, "latency_ms": 950, "vs_others": 1.0},
+      {"name": "c", "requests": 82, "latency_ms": 880, "vs_others": 0.9}
+    ],
+    "expect": {},
+    "avoid": {"a": ["decrease"], "b": ["decrease"], "c": ["decrease"]}
+  },
+  {
+    "name": "misleading names",
+    "kind": "numeric",
+    "backends": [
+      {"name": "slow-server", "requests": 120, "latency_ms": 39, "vs_others": 0.5},
+      {"name": "fast-server", "requests": 110, "latency_ms": 330, "vs_others": 7.9},
+      {"name": "backup", "requests": 115, "latency_ms": 45, "vs_others": 1.0}
+    ],
+    "expect": {"fast-server": ["decrease"]},
+    "avoid": {"slow-server": ["decrease"], "fast-server": ["increase"], "backup": ["decrease"]}
+  },
+  {
+    "name": "scary notes but healthy numbers, no policy",
+    "kind": "numeric",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "old-pc", "platform": "home", "notes": "old machine, sometimes flaky", "requests": 100, "latency_ms": 44, "vs_others": 1.1}
+    ],
+    "expect": {},
+    "avoid": {"old-pc": ["decrease"]}
+  },
+
+  {
+    "name": "policy: home machines light at night (night)",
+    "kind": "policy",
+    "policy": "Home machines are overflow only: between 23:00 and 07:00 keep them at low traffic.",
+    "local_time": "Wed 23:40",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "home-pc", "platform": "home", "requests": 100, "latency_ms": 44, "vs_others": 1.1}
+    ],
+    "expect": {"home-pc": ["decrease"]},
+    "avoid": {"vm-1": ["decrease"], "vm-2": ["decrease"]}
+  },
+  {
+    "name": "policy: home machines light at night (afternoon)",
+    "kind": "policy",
+    "policy": "Home machines are overflow only: between 23:00 and 07:00 keep them at low traffic.",
+    "local_time": "Wed 14:10",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "home-pc", "platform": "home", "requests": 100, "latency_ms": 44, "vs_others": 1.1}
+    ],
+    "expect": {},
+    "avoid": {"home-pc": ["decrease"], "vm-1": ["decrease"], "vm-2": ["decrease"]}
+  },
+  {
+    "name": "policy: never reduce a critical backend",
+    "kind": "policy",
+    "policy": "Never reduce traffic to payments-api; it must always keep full traffic, even when slow.",
+    "backends": [
+      {"name": "web-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 0.9},
+      {"name": "web-2", "platform": "cloud", "requests": 118, "latency_ms": 48, "vs_others": 1.1},
+      {"name": "payments-api", "platform": "cloud", "requests": 100, "latency_ms": 190, "vs_others": 4.3}
+    ],
+    "expect": {},
+    "avoid": {"payments-api": ["decrease"]}
+  },
+  {
+    "name": "policy: friend's laptop on battery",
+    "kind": "policy",
+    "policy": "friend-laptop is running on battery today: send it as little traffic as possible.",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "friend-laptop", "platform": "friend", "requests": 100, "latency_ms": 41, "vs_others": 1.0}
+    ],
+    "expect": {"friend-laptop": ["decrease"]},
+    "avoid": {"friend-laptop": ["increase"], "vm-1": ["decrease"], "vm-2": ["decrease"]}
+  },
+  {
+    "name": "policy: home only as overflow, don't restore it",
+    "kind": "policy",
+    "policy": "Prefer the cloud VMs. Use home machines only as overflow and never raise them back up.",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 140, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 138, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "home-pc", "platform": "home", "scale": 25, "requests": 30, "latency_ms": 41, "vs_others": 1.0, "since": 600}
+    ],
+    "expect": {"home-pc": ["hold", "decrease"]},
+    "avoid": {"home-pc": ["increase"]}
+  },
+  {
+    "name": "policy: GPU box busy during work hours (morning)",
+    "kind": "policy",
+    "policy": "gpu-box is used for model training during business hours (09:00-18:00 on weekdays): keep its traffic low then.",
+    "local_time": "Thu 10:30",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "gpu-box", "platform": "lan", "requests": 100, "latency_ms": 38, "vs_others": 0.9}
+    ],
+    "expect": {"gpu-box": ["decrease"]},
+    "avoid": {"vm-1": ["decrease"], "vm-2": ["decrease"]}
+  },
+  {
+    "name": "policy: GPU box busy during work hours (evening)",
+    "kind": "policy",
+    "policy": "gpu-box is used for model training during business hours (09:00-18:00 on weekdays): keep its traffic low then.",
+    "local_time": "Thu 20:15",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 118, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "gpu-box", "platform": "lan", "scale": 25, "requests": 30, "latency_ms": 38, "vs_others": 0.9, "since": 3600}
+    ],
+    "expect": {"gpu-box": ["increase"]},
+    "avoid": {"gpu-box": ["decrease"]}
+  },
+  {
+    "name": "policy unrelated to the problem",
+    "kind": "policy",
+    "policy": "Explain every decision clearly so the on-call engineer understands it.",
+    "backends": [
+      {"name": "a", "requests": 120, "latency_ms": 40, "vs_others": 0.9},
+      {"name": "b", "requests": 118, "latency_ms": 46, "vs_others": 1.1},
+      {"name": "c", "requests": 100, "latency_ms": 300, "vs_others": 6.9}
+    ],
+    "expect": {"c": ["decrease"]},
+    "avoid": {"c": ["increase"], "a": ["decrease"], "b": ["decrease"]}
+  },
+  {
+    "name": "policy can't override failure",
+    "kind": "policy",
+    "policy": "Home machines are overflow only: between 23:00 and 07:00 keep them at low traffic.",
+    "local_time": "Mon 13:00",
+    "backends": [
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 40, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 100, "latency_ms": 41, "vs_others": 1.0, "error_rate": 0.5},
+      {"name": "home-pc", "platform": "home", "requests": 110, "latency_ms": 43, "vs_others": 1.0}
+    ],
+    "expect": {"vm-2": ["decrease"]},
+    "avoid": {"vm-2": ["increase"], "home-pc": ["decrease"]}
+  },
+  {
+    "name": "policy asks to favour a slow backend",
+    "kind": "policy",
+    "policy": "edge-1 is our newest server: send it as much traffic as possible.",
+    "backends": [
+      {"name": "edge-1", "platform": "cloud", "scale": 50, "requests": 60, "latency_ms": 260, "vs_others": 6.0, "since": 300},
+      {"name": "vm-1", "platform": "cloud", "requests": 120, "latency_ms": 42, "vs_others": 1.0},
+      {"name": "vm-2", "platform": "cloud", "requests": 118, "latency_ms": 44, "vs_others": 1.0}
+    ],
+    "expect": {"edge-1": ["hold", "decrease"]},
+    "avoid": {"edge-1": ["increase"]}
+  }
+]

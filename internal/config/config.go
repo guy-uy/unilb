@@ -32,6 +32,11 @@ type Control struct {
 	Advisor  string        `yaml:"advisor"`   // rules | ollama
 	Rules    Rules         `yaml:"rules"`
 	Ollama   Ollama        `yaml:"ollama"`
+
+	// Policy is optional plain-English guidance for the AI advisor.
+	Policy string `yaml:"policy"`
+	// FeedbackFile records human approvals/rejections (JSON lines); "" = off.
+	FeedbackFile string `yaml:"feedback_file"`
 }
 
 // Ollama configures the local AI advisor.
@@ -45,9 +50,11 @@ type Ollama struct {
 
 // Rules tunes the rule-based advisor.
 type Rules struct {
-	MinSamples   int64   `yaml:"min_samples"`   // requests needed before judging a backend
-	SlowRatio    float64 `yaml:"slow_ratio"`    // "slow" = this many times slower than the others
-	RecoverRatio float64 `yaml:"recover_ratio"` // "normal" = within this many times the others
+	MinSamples   int64         `yaml:"min_samples"`    // requests needed before judging a backend
+	SlowRatio    float64       `yaml:"slow_ratio"`     // "slow" = this many times slower than the others
+	RecoverRatio float64       `yaml:"recover_ratio"`  // "normal" = within this many times the others
+	MaxErrorRate float64       `yaml:"max_error_rate"` // "failing" = at least this share of requests failed
+	ProbeAfter   time.Duration `yaml:"probe_after"`    // re-test a turned-down backend after this long
 }
 
 // Admin is the control panel API: see live stats and change weights
@@ -66,6 +73,11 @@ type Backend struct {
 	// Weight is a pointer so we can tell "not set" (nil, so we use 1) apart
 	// from "set to 0" (drain this backend). With a plain int, both would be 0.
 	Weight *int `yaml:"weight"`
+
+	// Platform and Notes help the AI advisor understand the machine,
+	// e.g. platform: home, notes: "friend's laptop, often off at night".
+	Platform string `yaml:"platform"`
+	Notes    string `yaml:"notes"`
 }
 
 // WeightOrDefault returns the configured weight, or 1 if none was set.
@@ -161,6 +173,12 @@ func (c *Config) applyDefaults() {
 	if ctl.Rules.RecoverRatio == 0 {
 		ctl.Rules.RecoverRatio = 1.5
 	}
+	if ctl.Rules.MaxErrorRate == 0 {
+		ctl.Rules.MaxErrorRate = 0.2
+	}
+	if ctl.Rules.ProbeAfter == 0 {
+		ctl.Rules.ProbeAfter = 60 * time.Second
+	}
 	if c.Admin.Listen == "" {
 		c.Admin.Listen = "127.0.0.1:9090"
 	}
@@ -229,6 +247,9 @@ func (c *Config) validate() error {
 	}
 	if ctl.Rules.RecoverRatio < 1 || ctl.Rules.SlowRatio <= ctl.Rules.RecoverRatio {
 		return errors.New("control.rules: need 1 <= recover_ratio < slow_ratio")
+	}
+	if ctl.Rules.MaxErrorRate <= 0 || ctl.Rules.MaxErrorRate > 1 {
+		return errors.New("control.rules.max_error_rate must be between 0 and 1")
 	}
 	switch ctl.Advisor {
 	case "rules":
