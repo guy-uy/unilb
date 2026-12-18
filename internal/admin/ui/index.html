@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Universal LB</title>
+  <title>UniLB</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="12" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M8 12h8.5M7.5 10.5 16.7 6M7.5 13.5l9.2 4.5"/></svg>
-      <span>Universal LB</span>
+      <span>UniLB</span>
     </div>
     <div id="overall" class="status-pill" role="status"></div>
     <div class="mode" role="radiogroup" aria-label="Control mode">
@@ -94,7 +94,7 @@
   <dialog id="login" aria-labelledby="login-title">
     <form id="login-form">
       <h2 id="login-title">Admin token</h2>
-      <p class="hint">This load balancer is protected. Paste the token from its <code>ULB_ADMIN_TOKEN</code> setting.</p>
+      <p class="hint">This load balancer is protected. Paste the token from its <code>UNILB_ADMIN_TOKEN</code> setting.</p>
       <input id="token" type="password" autocomplete="current-password" aria-label="Admin token" required minlength="16">
       <p class="advisor-error" id="login-error" hidden>That token was refused.</p>
       <button class="btn primary" type="submit">Unlock</button>

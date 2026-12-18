@@ -1,4 +1,4 @@
-module universal-lb
+module github.com/guy-uy/unilb
 
 go 1.27.5
 

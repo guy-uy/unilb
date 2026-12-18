@@ -1,4 +1,4 @@
-// Universal LB dashboard: polls the admin API and draws the state.
+// UniLB dashboard: polls the admin API and draws the state.
 // Plain JavaScript, no framework or build step: the file is embedded in the Go binary.
 // Every piece of data is inserted as TEXT (textContent), never as HTML, so a
 // backend name or an AI-written reason can never inject code into this page.
@@ -42,7 +42,7 @@ function svg(tag, attrs = {}, ...children) {
 // ---------- API ----------
 // The admin token (only when the server requires one) lives in sessionStorage:
 // it's forgotten when the tab closes, and the CSP stops injected scripts.
-const TOKEN_KEY = "ulb-admin-token";
+const TOKEN_KEY = "unilb-admin-token";
 class AuthError extends Error {}
 
 async function api(method, path, body) {

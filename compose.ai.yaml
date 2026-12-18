@@ -13,7 +13,7 @@ services:
   lb:
     volumes:
       # Same path as in compose.yaml, so this file's config replaces that one.
-      - ./deploy/compose-config.ai.yaml:/etc/universal-lb/config.yaml:ro
+      - ./deploy/compose-config.ai.yaml:/etc/unilb/config.yaml:ro
     depends_on:
       - ollama
 

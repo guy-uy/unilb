@@ -33,4 +33,4 @@ control:
   mode: suggest
   advisor: rules
   interval: 10s
-  feedback_file: /var/lib/universal-lb/feedback.jsonl
+  feedback_file: /var/lib/unilb/feedback.jsonl

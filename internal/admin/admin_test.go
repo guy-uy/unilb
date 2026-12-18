@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"universal-lb/internal/balancer"
-	"universal-lb/internal/control"
+	"github.com/guy-uy/unilb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/control"
 )
 
 func setup() ([]*balancer.Backend, http.Handler) {
@@ -152,7 +152,7 @@ func TestPolicyAndReject(t *testing.T) {
 func TestDashboardServed(t *testing.T) {
 	_, h := setup()
 	rec := do(h, "GET", "/", "")
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Universal LB") {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "UniLB") {
 		t.Fatalf("status %d", rec.Code)
 	}
 	if rec.Header().Get("Content-Security-Policy") == "" {

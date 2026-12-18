@@ -1,24 +1,24 @@
 # systemd service for the Universal Load Balancer (Linux).
 #
 # Install (as root):
-#   install -m 0755 lb /usr/local/bin/lb
-#   install -d /etc/universal-lb && install -m 0640 config.yaml /etc/universal-lb/
-#   printf 'ULB_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 24)" > /etc/universal-lb/env
-#   chmod 0600 /etc/universal-lb/env
-#   cp universal-lb.service /etc/systemd/system/ && systemctl daemon-reload
-#   systemctl enable --now universal-lb
-#   journalctl -u universal-lb -f      # logs
+#   install -m 0755 unilb /usr/local/bin/unilb
+#   install -d /etc/unilb && install -m 0640 config.yaml /etc/unilb/
+#   printf 'UNILB_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 24)" > /etc/unilb/env
+#   chmod 0600 /etc/unilb/env
+#   cp unilb.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now unilb
+#   journalctl -u unilb -f      # logs
 
 [Unit]
 Description=Universal Load Balancer
-Documentation=https://github.com/guy-uy/Universal-LB
+Documentation=https://github.com/guy-uy/unilb
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/lb -config /etc/universal-lb/config.yaml
+ExecStart=/usr/local/bin/unilb -config /etc/unilb/config.yaml
 # Secrets live in a root-only file, not in the config or this unit.
-EnvironmentFile=-/etc/universal-lb/env
+EnvironmentFile=-/etc/unilb/env
 Restart=on-failure
 RestartSec=2s
 # The LB finishes in-flight requests for up to 15 s after SIGTERM.
@@ -26,9 +26,9 @@ TimeoutStopSec=20s
 
 # Run as a throwaway user that exists only while the service runs.
 DynamicUser=yes
-# The feedback dataset goes to /var/lib/universal-lb (set feedback_file).
-StateDirectory=universal-lb
-WorkingDirectory=/var/lib/universal-lb
+# The feedback dataset goes to /var/lib/unilb (set feedback_file).
+StateDirectory=unilb
+WorkingDirectory=/var/lib/unilb
 
 # Hardening: read-only system, no privileges, no access to home folders.
 NoNewPrivileges=yes

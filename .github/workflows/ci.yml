@@ -106,7 +106,7 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0" # a fully static binary: copy it anywhere and run it
-        run: go build -trimpath -ldflags="-s -w" -o /dev/null ./cmd/lb
+        run: go build -trimpath -ldflags="-s -w" -o /dev/null ./cmd/unilb
 
   container:
     name: Container image
@@ -121,7 +121,7 @@ jobs:
         with:
           context: .
           load: true # keep it in the local Docker for the smoke test
-          tags: universal-lb:ci
+          tags: unilb:ci
           build-args: VERSION=ci
           # Reuse layers between runs (stored in the GitHub Actions cache).
           cache-from: type=gha
@@ -132,10 +132,10 @@ jobs:
           context: .
           target: demo-backend
           load: true
-          tags: ulb-demo-backend
+          tags: unilb-demo-backend
           cache-from: type=gha
       - name: Smoke test
-        run: scripts/smoke-test.sh universal-lb:ci ci
+        run: scripts/smoke-test.sh unilb:ci ci
       - name: Release config is valid
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:

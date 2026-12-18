@@ -2,9 +2,9 @@
 #
 # Builds the load balancer image from source:
 #
-#   docker build -t universal-lb .
-#   docker run --rm -p 8080:8080 -e ULB_BACKENDS=http://host.docker.internal:9001 \
-#     -e ULB_ADMIN_TOKEN=$(openssl rand -hex 24) universal-lb
+#   docker build -t unilb .
+#   docker run --rm -p 8080:8080 -e UNILB_BACKENDS=http://host.docker.internal:9001 \
+#     -e UNILB_ADMIN_TOKEN=$(openssl rand -hex 24) unilb
 #
 # Releases don't use this file: GoReleaser builds the binaries once and
 # build/release.Dockerfile only copies them in (see docs/deployment.md).
@@ -29,11 +29,11 @@ ARG TARGETOS TARGETARCH VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     export CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH && \
-    go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /out/lb ./cmd/lb && \
+    go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /out/unilb ./cmd/unilb && \
     go build -trimpath -ldflags="-s -w" -o /out/testbackend ./cmd/testbackend
 
 # ---- Optional: a fake backend for demos and tests ------------------------
-#   docker build --target demo-backend -t ulb-demo-backend .
+#   docker build --target demo-backend -t unilb-demo-backend .
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS demo-backend
 COPY --from=build /out/testbackend /usr/local/bin/testbackend
 ENTRYPOINT ["/usr/local/bin/testbackend"]
@@ -43,14 +43,14 @@ ENTRYPOINT ["/usr/local/bin/testbackend"]
 # CA certificates and timezone data (about 2 MB). Fewer programs inside means
 # less for an attacker to use. ":nonroot" runs as user 65532, not root.
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
-COPY --from=build /out/lb /usr/local/bin/lb
-COPY deploy/config.docker.yaml /etc/universal-lb/config.yaml
-ENV ULB_CONFIG=/etc/universal-lb/config.yaml
+COPY --from=build /out/unilb /usr/local/bin/unilb
+COPY deploy/config.docker.yaml /etc/unilb/config.yaml
+ENV UNILB_CONFIG=/etc/unilb/config.yaml
 # Created owned by the nonroot user: the AI feedback dataset is written here.
 # Mount a volume on it to keep the data when the container is replaced.
-WORKDIR /var/lib/universal-lb
+WORKDIR /var/lib/unilb
 EXPOSE 8080 9090
 # No curl in the image, so the binary checks itself.
 HEALTHCHECK --interval=15s --timeout=4s --start-period=10s --retries=3 \
-    CMD ["/usr/local/bin/lb", "-healthcheck"]
-ENTRYPOINT ["/usr/local/bin/lb"]
+    CMD ["/usr/local/bin/unilb", "-healthcheck"]
+ENTRYPOINT ["/usr/local/bin/unilb"]

@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"universal-lb/internal/control"
+	"github.com/guy-uy/unilb/internal/control"
 )
 
 func main() {

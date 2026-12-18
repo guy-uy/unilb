@@ -1,12 +1,12 @@
 # Default config baked into the container image.
 #
 # Backends come from the environment, so the same image works everywhere:
-#   ULB_BACKENDS     "web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80"
-#   ULB_ADMIN_TOKEN  a long random secret (required: the admin port is
+#   UNILB_BACKENDS     "web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80"
+#   UNILB_ADMIN_TOKEN  a long random secret (required: the admin port is
 #                    reachable from outside the container)
 #
 # For more control (AI advisor, policy, health checks...), mount your own file:
-#   -v ./my-config.yaml:/etc/universal-lb/config.yaml:ro
+#   -v ./my-config.yaml:/etc/unilb/config.yaml:ro
 # Every setting is explained in config.yaml at the root of the repository.
 
 listen: ":8080"
@@ -24,4 +24,4 @@ log:
 control:
   mode: suggest
   advisor: rules
-  feedback_file: /var/lib/universal-lb/feedback.jsonl
+  feedback_file: /var/lib/unilb/feedback.jsonl

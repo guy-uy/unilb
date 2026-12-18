@@ -13,9 +13,9 @@ program, configured the same way.
 
 | Setting | Where | Why |
 |---|---|---|
-| `ULB_ADMIN_TOKEN` | environment | Protects the admin API and dashboard. **Required** whenever the admin port can be reached from another machine, which is always the case in a container. At least 16 characters: `openssl rand -hex 24`. |
-| `ULB_BACKENDS` | environment | Backends without a config file: `web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80`. Replaces the file's list. |
-| `ULB_CONFIG` | environment | Path of the config file (same as `-config`). |
+| `UNILB_ADMIN_TOKEN` | environment | Protects the admin API and dashboard. **Required** whenever the admin port can be reached from another machine, which is always the case in a container. At least 16 characters: `openssl rand -hex 24`. |
+| `UNILB_BACKENDS` | environment | Backends without a config file: `web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80`. Replaces the file's list. |
+| `UNILB_CONFIG` | environment | Path of the config file (same as `-config`). |
 | `TZ` | environment | Time zone for policy hours like "09:00-18:00". Containers default to UTC. Example: `TZ=Europe/London`. |
 | `log.format: json` | config | One JSON object per log line, for log collectors. The container image sets it. |
 
@@ -36,15 +36,15 @@ The image is about 19 MB: our binary on top of
 shell and no package manager. It runs as an unprivileged user (65532).
 
 ```sh
-docker run -d --name universal-lb \
+docker run -d --name unilb \
   -p 8080:8080 -p 127.0.0.1:9090:9090 \
-  -e ULB_BACKENDS="web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80" \
-  -e ULB_ADMIN_TOKEN="$(openssl rand -hex 24)" \
+  -e UNILB_BACKENDS="web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80" \
+  -e UNILB_ADMIN_TOKEN="$(openssl rand -hex 24)" \
   -e TZ=Europe/London \
-  -v ulb-data:/var/lib/universal-lb \
+  -v unilb-data:/var/lib/unilb \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
   --restart unless-stopped \
-  ghcr.io/guy-uy/universal-lb:0.1.0
+  ghcr.io/guy-uy/unilb:0.1.0
 ```
 
 - `-p 127.0.0.1:9090:9090` publishes the dashboard on this machine only. The
@@ -56,7 +56,7 @@ docker run -d --name universal-lb \
   `http://host.docker.internal:<port>`.
 
 For a full config (AI advisor, policy, health checks), mount your own file:
-`-v ./config.yaml:/etc/universal-lb/config.yaml:ro`. Set `admin.listen: ":9090"`
+`-v ./config.yaml:/etc/unilb/config.yaml:ro`. Set `admin.listen: ":9090"`
 in it: inside a container, `127.0.0.1` would only be reachable from the
 container itself.
 
@@ -71,7 +71,7 @@ connections and waits up to 15 s for requests that are still running.
 three fake backends, one of them slow.
 
 ```sh
-printf 'ULB_ADMIN_TOKEN=%s\nTZ=Europe/London\n' "$(openssl rand -hex 24)" > .env
+printf 'UNILB_ADMIN_TOKEN=%s\nTZ=Europe/London\n' "$(openssl rand -hex 24)" > .env
 docker compose up --build
 ```
 
@@ -94,40 +94,40 @@ For real servers, replace the backends in
 
 ## 3. Linux service (systemd)
 
-Each [release](https://github.com/guy-uy/Universal-LB/releases) has archives
+Each [release](https://github.com/guy-uy/unilb/releases) has archives
 for Linux (amd64, arm64, armv7 for Raspberry Pi), Windows and macOS. Each
-archive contains the `lb` binary, a sample config and the service file.
+archive contains the `unilb` binary, a sample config and the service file.
 
 ```sh
-tar xzf universal-lb_0.1.0_linux_amd64.tar.gz
-sudo install -m 0755 lb /usr/local/bin/lb
-sudo install -d /etc/universal-lb
-sudo install -m 0640 config.yaml /etc/universal-lb/config.yaml   # then edit it
-printf 'ULB_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 24)" | sudo tee /etc/universal-lb/env > /dev/null
-sudo chmod 0600 /etc/universal-lb/env
-sudo cp deploy/systemd/universal-lb.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now universal-lb
-journalctl -u universal-lb -f
+tar xzf unilb_0.1.0_linux_amd64.tar.gz
+sudo install -m 0755 unilb /usr/local/bin/unilb
+sudo install -d /etc/unilb
+sudo install -m 0640 config.yaml /etc/unilb/config.yaml   # then edit it
+printf 'UNILB_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 24)" | sudo tee /etc/unilb/env > /dev/null
+sudo chmod 0600 /etc/unilb/env
+sudo cp deploy/systemd/unilb.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now unilb
+journalctl -u unilb -f
 ```
 
-The service file ([`deploy/systemd/universal-lb.service`](../deploy/systemd/universal-lb.service))
+The service file ([`deploy/systemd/unilb.service`](../deploy/systemd/unilb.service))
 runs the load balancer as a throwaway user with a read-only system and no
 privileges. It restarts the load balancer if it crashes and gives it 20 s to
-drain on stop. Set `feedback_file: /var/lib/universal-lb/feedback.jsonl`: that
+drain on stop. Set `feedback_file: /var/lib/unilb/feedback.jsonl`: that
 folder is the only one it may write to.
 
 ## 4. Kubernetes
 
-[`deploy/kubernetes/universal-lb.yaml`](../deploy/kubernetes/universal-lb.yaml)
+[`deploy/kubernetes/unilb.yaml`](../deploy/kubernetes/unilb.yaml)
 has a ConfigMap, a Deployment with liveness and readiness probes, and two
 Services. The traffic Service is a public `LoadBalancer`; the admin Service is
 reachable only inside the cluster.
 
 ```sh
-kubectl create namespace universal-lb
-kubectl -n universal-lb create secret generic universal-lb --from-literal=admin-token="$(openssl rand -hex 24)"
-kubectl -n universal-lb apply -f deploy/kubernetes/universal-lb.yaml
-kubectl -n universal-lb port-forward deploy/universal-lb 9090    # dashboard
+kubectl create namespace unilb
+kubectl -n unilb create secret generic unilb --from-literal=admin-token="$(openssl rand -hex 24)"
+kubectl -n unilb apply -f deploy/kubernetes/unilb.yaml
+kubectl -n unilb port-forward deploy/unilb 9090    # dashboard
 ```
 
 It runs **one replica**. The control plane keeps its pending suggestions and
@@ -148,14 +148,14 @@ Pushing a version tag starts [`.github/workflows/release.yml`](../.github/workfl
 1. **Verify.** Vet and race-detector tests run again on the exact tagged
    commit. A tag on a broken commit never becomes a release.
 2. **Build once.** [GoReleaser](https://goreleaser.com) compiles static
-   binaries for 7 platforms with the version stamped in (`lb -version`).
+   binaries for 7 platforms with the version stamped in (`unilb -version`).
    `-trimpath` and a fixed timestamp make the builds reproducible: the same tag
    always gives byte-identical binaries.
 3. **Package.** Archives, `checksums.txt`, an SBOM (the list of everything
    inside) for each archive, and a changelog.
 4. **Image.** [`build/release.Dockerfile`](../build/release.Dockerfile) copies
    the *same* binaries into a multi-arch image (amd64, arm64, armv7) on
-   `ghcr.io/guy-uy/universal-lb`. Tags: `0.1.0`, `0.1`, `latest`. Pre-releases
+   `ghcr.io/guy-uy/unilb`. Tags: `0.1.0`, `0.1`, `latest`. Pre-releases
    (`v0.2.0-rc.1`) don't move `latest`.
 5. **Sign.** Keyless [cosign](https://docs.sigstore.dev): GitHub certifies
    "built by this repository's release workflow", and the signature is
@@ -176,10 +176,10 @@ packages and request a signing identity.
 ### Verifying a release yourself
 
 ```sh
-cosign verify ghcr.io/guy-uy/universal-lb:0.1.0 \
-  --certificate-identity-regexp '^https://github.com/guy-uy/Universal-LB/\.github/workflows/release\.yml@refs/tags/v' \
+cosign verify ghcr.io/guy-uy/unilb:0.1.0 \
+  --certificate-identity-regexp '^https://github.com/guy-uy/unilb/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify universal-lb_0.1.0_linux_amd64.tar.gz --repo guy-uy/Universal-LB
+gh attestation verify unilb_0.1.0_linux_amd64.tar.gz --repo guy-uy/unilb
 ```
 
 ### Try a release locally (nothing is published)

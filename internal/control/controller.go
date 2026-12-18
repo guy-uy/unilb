@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"universal-lb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/balancer"
 )
 
 // Mode is how much the control plane is allowed to do on its own.

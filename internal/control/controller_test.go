@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"universal-lb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/balancer"
 )
 
 // fakeAdvisor returns whatever the test tells it to, and counts calls.

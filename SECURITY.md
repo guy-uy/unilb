@@ -9,7 +9,7 @@ vulnerability** ([private vulnerability reporting](https://docs.github.com/en/co
 Only the maintainers can see the report.
 
 Please include what you found, how to reproduce it, and the version
-(`lb -version`). You'll get an answer within 7 days. Once a fix is released,
+(`unilb -version`). You'll get an answer within 7 days. Once a fix is released,
 a security advisory credits you, unless you prefer otherwise.
 
 ## Supported versions
@@ -21,7 +21,7 @@ Only the latest release gets security fixes. Releases are signed: see
 
 - The admin API and dashboard listen on `127.0.0.1` (this machine only).
 - An admin port reachable from other machines **requires** a token
-  (`ULB_ADMIN_TOKEN`), or the load balancer refuses to start.
+  (`UNILB_ADMIN_TOKEN`), or the load balancer refuses to start.
 - Changes from other websites are refused (CSRF protection), and the
   dashboard is served with a strict Content-Security-Policy.
 - The container image has no shell, runs as an unprivileged user, and works

@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"universal-lb/internal/balancer"
-	"universal-lb/internal/config"
+	"github.com/guy-uy/unilb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/config"
 )
 
 // Checker periodically probes every backend.
@@ -50,8 +50,13 @@ func NewChecker(backends []*balancer.Backend, cfg config.HealthCheck) *Checker {
 	return &Checker{
 		backends: backends,
 		cfg:      cfg,
-		client:   &http.Client{Timeout: cfg.Timeout},
-		streaks:  streaks,
+		client: &http.Client{
+			Timeout: cfg.Timeout,
+			// Don't follow redirects: "/" redirecting to a login page means
+			// the app is up, and the login page may live on another host.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		streaks: streaks,
 	}
 }
 
@@ -131,7 +136,8 @@ func (c *Checker) recordFailure(b *balancer.Backend, source string) {
 }
 
 // probe sends one GET to the backend's health path.
-// Any 2xx answer within the timeout counts as healthy.
+// A 2xx or 3xx answer within the timeout counts as healthy (the same rule
+// as HAProxy and Traefik): a redirect still proves the app is running.
 func (c *Checker) probe(ctx context.Context, b *balancer.Backend) bool {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.URL.JoinPath(c.cfg.Path).String(), nil)
 	if err != nil {
@@ -145,5 +151,5 @@ func (c *Checker) probe(ctx context.Context, b *balancer.Backend) bool {
 	_, _ = io.Copy(io.Discard, resp.Body) // errors don't matter: we only want the connection back
 	resp.Body.Close()
 
-	return resp.StatusCode >= 200 && resp.StatusCode < 300
+	return resp.StatusCode >= 200 && resp.StatusCode < 400
 }

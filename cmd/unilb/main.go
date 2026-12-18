@@ -1,0 +1,235 @@
+// Command unilb is UniLB, a lightweight load balancer with an AI co-pilot.
+//
+//	unilb http://10.0.0.5:3000 http://10.0.0.6:3000   balance these, no file needed
+//	unilb -demo                                        try it with built-in backends
+//	unilb -config config.yaml                          everything from a file
+//	unilb -version                                     print the version
+//	unilb -healthcheck                                 exit 0 if the running LB is alive (for Docker)
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"strings"
+	"syscall"
+	"time"
+	// Embeds the time zone database (~450 KB) so TZ=Europe/Paris works
+	// everywhere, even in minimal containers and on Windows.
+	_ "time/tzdata"
+
+	"github.com/guy-uy/unilb/internal/app"
+	"github.com/guy-uy/unilb/internal/config"
+	"github.com/guy-uy/unilb/internal/demo"
+)
+
+// version is set at build time by the release pipeline:
+//
+//	go build -ldflags "-X main.version=v1.2.3" ./cmd/unilb
+var version = "dev"
+
+func main() {
+	configPath := flag.String("config", cmp.Or(os.Getenv("UNILB_CONFIG"), "config.yaml"), "path to the config file (or set UNILB_CONFIG)")
+	listen := flag.String("listen", "", "address for the proxy, e.g. :80 (default :8080)")
+	healthPath := flag.String("health", "", "path the health check asks for (default / for backends given here, /health in a config file)")
+	demoMode := flag.Bool("demo", false, "run three built-in demo backends and send them some traffic")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	healthcheck := flag.Bool("healthcheck", false, "check that the running load balancer is alive, then exit 0 (yes) or 1 (no)")
+	flag.Usage = usage
+	flag.Parse()
+
+	if *showVersion {
+		fmt.Println(fullVersion())
+		return
+	}
+
+	// ctx is cancelled on Ctrl+C (SIGINT) or when the system asks us to stop
+	// (SIGTERM: what Docker, systemd and Kubernetes send).
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Backends from the command line: "unilb host:port name=http://host:port ..."
+	o := config.Overrides{Listen: *listen, HealthPath: *healthPath}
+	if args := flag.Args(); len(args) > 0 {
+		o.Backends = config.ParseBackends(strings.Join(args, ","))
+	}
+	if *demoMode {
+		if len(o.Backends) > 0 {
+			log.Fatal("-demo brings its own backends: leave out the URLs")
+		}
+		backends, err := demo.Backends(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+		o.Backends = backends
+	}
+
+	if *healthcheck && len(o.Backends) == 0 {
+		// The health check only needs the admin address. Docker runs it
+		// without the container's arguments, so the backends given on the
+		// command line ("docker run ... unilb http://a") aren't here: don't
+		// let their absence fail the check.
+		o.Backends = []config.Backend{{Name: "healthcheck", URL: "http://127.0.0.1"}}
+		if os.Getenv(config.BackendsEnv) != "" {
+			o.Backends = nil // the real list is in the environment
+		}
+	}
+	cfg, err := config.LoadWith(*configPath, o)
+	if errors.Is(err, os.ErrNotExist) && !*healthcheck {
+		usage() // first run with nothing to balance: show how to start
+		os.Exit(2)
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	if *demoMode {
+		cfg.Algorithm = "weighted_round_robin" // so cloud-vm's weight 2 shows
+	}
+	if *healthcheck {
+		os.Exit(checkHealth(cfg.Admin.Listen))
+	}
+	if cfg.Log.Format == "json" {
+		// One JSON object per line: easy for Docker, Loki or CloudWatch to
+		// parse. slog.SetDefault also routes every log.Printf through it.
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	}
+
+	// Policies like "09:00-18:00" are read in this time zone. Containers
+	// default to UTC: set TZ (e.g. TZ=America/New_York) to use yours.
+	zone, _ := time.Now().Zone()
+	log.Printf("time zone: %s (%s), local time %s: policy hours use this clock",
+		cmp.Or(os.Getenv("TZ"), "system default"), zone, time.Now().Format("15:04"))
+
+	lb, err := app.New(cfg, fullVersion())
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := lb.Start(ctx); err != nil {
+		log.Fatal(err)
+	}
+	proxyURL := displayURL(lb.ProxyAddr())
+	if cfg.Log.Format == "text" {
+		banner(cfg, proxyURL, displayURL(lb.AdminAddr()), *demoMode)
+	}
+	if *demoMode {
+		go demo.Traffic(ctx, proxyURL, 12)
+	}
+
+	exitCode := 0
+	select {
+	case <-ctx.Done():
+		log.Println("shutting down: finishing requests in flight (up to 15s)...")
+	case err := <-lb.Errors():
+		log.Printf("fatal: %v", err)
+		exitCode = 1
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := lb.Shutdown(shutdownCtx); err != nil {
+		log.Printf("shutdown: %v", err)
+	}
+	log.Println("bye")
+	os.Exit(exitCode)
+}
+
+func usage() {
+	fmt.Fprint(flag.CommandLine.Output(), `UniLB: a lightweight load balancer with an AI co-pilot you supervise.
+
+Usage:
+  unilb [flags] BACKEND...        balance traffic across these backends
+  unilb -demo                     try it with three built-in backends
+  unilb -config config.yaml       read everything from a file
+
+A BACKEND is a URL, optionally named: localhost:3000, http://10.0.0.5,
+web-2=https://10.0.0.6:8443. Settings not given here come from the
+config file if there is one (see config.yaml), then sane defaults.
+
+Flags:
+`)
+	flag.PrintDefaults()
+}
+
+// banner tells a human where everything is, in plain words. With JSON logs
+// (containers, log shippers) it's skipped: the startup log line says the same.
+func banner(cfg *config.Config, proxyURL, adminURL string, demoMode bool) {
+	lock := ""
+	if cfg.Admin.Token != "" {
+		lock = "  (token required)"
+	}
+	ai := "off"
+	if cfg.Control.Mode != "off" {
+		ai = cfg.Control.Mode + " mode, " + cfg.Control.Advisor + " advisor"
+	}
+	fmt.Fprintf(os.Stderr, `
+  UniLB %s is running
+
+  Proxy       %s
+  Dashboard   %s%s
+  Backends    %d, %s
+  AI          %s
+`, fullVersion(), proxyURL, adminURL, lock, len(cfg.Backends), strings.ReplaceAll(cfg.Algorithm, "_", " "), ai)
+	if demoMode {
+		fmt.Fprintln(os.Stderr, "\n  Demo: sending about 12 requests a second. Open the dashboard!")
+	}
+	fmt.Fprintln(os.Stderr, "\n  Press Ctrl+C to stop.")
+	fmt.Fprintln(os.Stderr)
+}
+
+// displayURL turns a listen address into a link that works in a browser:
+// "[::]:8080" listens everywhere, so localhost reaches it.
+func displayURL(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+// fullVersion is the release version, or the Go module version when built
+// with `go install`, or "dev" for a local build.
+func fullVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return version
+}
+
+// checkHealth asks the admin API's /healthz. The container image has no
+// shell and no curl (less to attack), so the binary checks itself.
+func checkHealth(adminListen string) int {
+	host, port, err := net.SplitHostPort(adminListen)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1" // ":9090" listens everywhere, including here
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "unhealthy:", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintln(os.Stderr, "unhealthy: status", resp.StatusCode)
+		return 1
+	}
+	return 0
+}

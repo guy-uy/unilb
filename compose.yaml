@@ -2,7 +2,7 @@
 # (one of them slow) and, optionally, a local AI model.
 #
 #   1. Create a .env file next to this one with a secret token and your time zone:
-#        ULB_ADMIN_TOKEN=<a long random string, e.g. from: openssl rand -hex 24>
+#        UNILB_ADMIN_TOKEN=<a long random string, e.g. from: openssl rand -hex 24>
 #        TZ=Europe/London
 #   2. docker compose up --build
 #      With the local AI advisor (adds Ollama, downloads a ~5 GB model once):
@@ -11,26 +11,26 @@
 #      Dashboard:     http://localhost:9090   (paste the token)
 #
 # For a real deployment, replace the demo backends with your servers in
-# deploy/compose-config.yaml (or set ULB_BACKENDS). See docs/deployment.md.
+# deploy/compose-config.yaml (or set UNILB_BACKENDS). See docs/deployment.md.
 
-name: universal-lb
+name: unilb
 
 services:
   lb:
     build: .
-    image: ghcr.io/guy-uy/universal-lb:latest
+    image: ghcr.io/guy-uy/unilb:latest
     ports:
       - "8080:8080"           # traffic: open to your network
       - "127.0.0.1:9090:9090" # admin + dashboard: only this computer
     environment:
       # ":?" stops compose with this message if the variable is missing.
-      ULB_ADMIN_TOKEN: ${ULB_ADMIN_TOKEN:?create a .env file with ULB_ADMIN_TOKEN=<long random string>}
+      UNILB_ADMIN_TOKEN: ${UNILB_ADMIN_TOKEN:?create a .env file with UNILB_ADMIN_TOKEN=<long random string>}
       # Containers run in UTC. Policy hours ("09:00-18:00") use this zone:
       # put e.g. TZ=Europe/London in .env.
       TZ: ${TZ:-UTC}
     volumes:
-      - ./deploy/compose-config.yaml:/etc/universal-lb/config.yaml:ro
-      - lb-data:/var/lib/universal-lb # keeps the AI feedback dataset
+      - ./deploy/compose-config.yaml:/etc/unilb/config.yaml:ro
+      - lb-data:/var/lib/unilb # keeps the AI feedback dataset
     depends_on:
       - server-1
       - server-2
@@ -50,7 +50,7 @@ services:
     build:
       context: .
       target: demo-backend
-    image: ulb-demo-backend
+    image: unilb-demo-backend
     command: ["-port", "9001", "-name", "server-1"]
     read_only: true
     cap_drop: [ALL]

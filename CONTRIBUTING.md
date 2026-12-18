@@ -18,7 +18,7 @@ go test ./...                      # all tests, including end-to-end ones
 go test -race ./...                # what CI runs (needs a C compiler)
 golangci-lint run                  # lint + formatting
 go run ./cmd/testbackend -port 9001 -name a &
-go run ./cmd/lb -config config.yaml
+go run ./cmd/unilb -config config.yaml
 ```
 
 Changing the AI prompt or the rules? Run the benchmark before and after, and

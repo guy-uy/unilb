@@ -2,16 +2,16 @@
 # .github/workflows/release.yml; try it locally without publishing:
 #   goreleaser release --snapshot --clean --skip=sign,sbom
 version: 2
-project_name: universal-lb
+project_name: unilb
 
 before:
   hooks:
     - go mod tidy -diff # fail if go.mod is out of date: never release a dirty tree
 
 builds:
-  - id: lb
-    main: ./cmd/lb
-    binary: lb
+  - id: unilb
+    main: ./cmd/unilb
+    binary: unilb
     env:
       - CGO_ENABLED=0 # fully static: copy it anywhere and run it
     flags:
@@ -28,7 +28,7 @@ builds:
       - { goos: darwin, goarch: arm }
 
 archives:
-  - id: lb
+  - id: unilb
     formats: [tar.gz]
     format_overrides:
       - { goos: windows, formats: [zip] }
@@ -36,7 +36,7 @@ archives:
       - README.md
       - config.yaml
       - docs/deployment.md
-      - deploy/systemd/universal-lb.service
+      - deploy/systemd/unilb.service
 
 checksum:
   name_template: checksums.txt
@@ -59,10 +59,10 @@ signs:
 # above (no second compile). See build/release.Dockerfile.
 dockers_v2:
   - id: image
-    ids: [lb]
+    ids: [unilb]
     dockerfile: build/release.Dockerfile
     images:
-      - ghcr.io/guy-uy/universal-lb
+      - ghcr.io/guy-uy/unilb
     tags:
       - "{{ .Version }}"
       - "{{ if not .Prerelease }}{{ .Major }}.{{ .Minor }}{{ end }}"
@@ -94,8 +94,8 @@ release:
     ## Verify this release
 
     ```sh
-    cosign verify ghcr.io/guy-uy/universal-lb:{{ .Version }} \
-      --certificate-identity-regexp '^https://github.com/guy-uy/Universal-LB/\.github/workflows/release\.yml@refs/tags/v' \
+    cosign verify ghcr.io/guy-uy/unilb:{{ .Version }} \
+      --certificate-identity-regexp '^https://github.com/guy-uy/unilb/\.github/workflows/release\.yml@refs/tags/v' \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
-    gh attestation verify universal-lb_{{ .Version }}_linux_amd64.tar.gz --repo guy-uy/Universal-LB
+    gh attestation verify unilb_{{ .Version }}_linux_amd64.tar.gz --repo guy-uy/unilb
     ```

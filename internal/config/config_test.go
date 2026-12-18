@@ -110,7 +110,7 @@ func TestBackendsFromEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Backends) != 2 || cfg.Backends[0].Name != "web-1" || cfg.Backends[1].Name != "http://10.0.0.6:80" {
+	if len(cfg.Backends) != 2 || cfg.Backends[0].Name != "web-1" || cfg.Backends[1].Name != "10.0.0.6:80" {
 		t.Errorf("backends = %+v", cfg.Backends)
 	}
 	// The variable replaces the file's list.
@@ -124,6 +124,41 @@ func TestBackendsFromEnvironment(t *testing.T) {
 	}
 	t.Setenv(BackendsEnv, "")
 	if _, err := Load(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
-		t.Error("no file and no ULB_BACKENDS must be an error")
+		t.Error("no file and no UNILB_BACKENDS must be an error")
+	}
+}
+
+// "unilb localhost:3000 api=10.0.0.6:8080": no file, schemes and names
+// filled in, and the health check asks for "/" because plain apps rarely
+// have a /health endpoint.
+func TestCommandLineOverrides(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.yaml")
+	o := Overrides{Backends: ParseBackends("localhost:3000,api=10.0.0.6:8080"), Listen: ":8000"}
+	cfg, err := LoadWith(missing, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := cfg.Backends
+	if len(b) != 2 || b[0].Name != "localhost:3000" || b[0].URL != "http://localhost:3000" || b[1].Name != "api" || b[1].URL != "http://10.0.0.6:8080" {
+		t.Errorf("backends = %+v", b)
+	}
+	if cfg.Listen != ":8000" || cfg.HealthCheck.Path != "/" {
+		t.Errorf("listen = %q, health path = %q", cfg.Listen, cfg.HealthCheck.Path)
+	}
+
+	// The command line beats the file; a health path set in the file is kept.
+	path := write(t, minimal+"health_check:\n  path: /healthz\n")
+	cfg, err = LoadWith(path, o)
+	if err != nil || len(cfg.Backends) != 2 || cfg.HealthCheck.Path != "/healthz" {
+		t.Errorf("file + overrides: %v %+v", err, cfg)
+	}
+	cfg, err = LoadWith(path, Overrides{Backends: o.Backends, HealthPath: "/ping"})
+	if err != nil || cfg.HealthCheck.Path != "/ping" {
+		t.Errorf("-health should win: %v %+v", err, cfg)
+	}
+
+	// Without backends from anywhere, a missing file is still an error.
+	if _, err := LoadWith(missing, Overrides{Listen: ":8000"}); err == nil {
+		t.Error("missing file and no backends must fail")
 	}
 }

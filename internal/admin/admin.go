@@ -31,8 +31,8 @@ import (
 	"strconv"
 	"strings"
 
-	"universal-lb/internal/balancer"
-	"universal-lb/internal/control"
+	"github.com/guy-uy/unilb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/control"
 )
 
 // BackendInfo is what the API shows for one backend.
@@ -248,6 +248,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 // screen can load) and the health checks (Docker and Kubernetes call them).
 var publicPaths = map[string]bool{
 	"/": true, "/index.html": true, "/app.js": true, "/style.css": true,
+	"/theme.js": true, "/favicon.svg": true,
 	"/healthz": true, "/readyz": true,
 }
 
@@ -268,7 +269,7 @@ func requireToken(token string, next http.Handler) http.Handler {
 		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		sum := sha256.Sum256([]byte(got))
 		if !ok || subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="universal-lb"`)
+			w.Header().Set("WWW-Authenticate", `Bearer realm="unilb"`)
 			writeError(w, http.StatusUnauthorized, "missing or wrong admin token")
 			return
 		}

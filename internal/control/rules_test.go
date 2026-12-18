@@ -136,3 +136,11 @@ func TestScaleFor(t *testing.T) {
 		}
 	}
 }
+
+func TestTimes(t *testing.T) {
+	for ratio, want := range map[float64]string{3.44: "3.4x", 42.4: "42x", 1004: "over 100x"} {
+		if got := times(ratio); got != want {
+			t.Errorf("times(%v) = %q, want %q", ratio, got, want)
+		}
+	}
+}

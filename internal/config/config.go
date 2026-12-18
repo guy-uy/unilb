@@ -76,7 +76,7 @@ type Admin struct {
 
 	// Token protects the admin API: requests must send
 	// "Authorization: Bearer <token>". Don't write it in this file: set the
-	// ULB_ADMIN_TOKEN environment variable instead (secrets don't belong in
+	// UNILB_ADMIN_TOKEN environment variable instead (secrets don't belong in
 	// files that get committed or copied around).
 	Token string `yaml:"token"`
 
@@ -90,10 +90,10 @@ type Admin struct {
 // everywhere without editing files inside it.
 const (
 	// TokenEnv sets the admin token.
-	TokenEnv = "ULB_ADMIN_TOKEN"
+	TokenEnv = "UNILB_ADMIN_TOKEN"
 	// BackendsEnv replaces the backend list: comma-separated URLs, each
 	// optionally named, e.g. "web-1=http://10.0.0.5:80,http://10.0.0.6:80".
-	BackendsEnv = "ULB_BACKENDS"
+	BackendsEnv = "UNILB_BACKENDS"
 )
 
 // Backend is one server behind the load balancer.
@@ -140,13 +140,28 @@ type HealthCheck struct {
 	HealthyThreshold   int           `yaml:"healthy_threshold"`   // successes in a row before marking UP again
 }
 
+// Overrides come from the command line. They win over the environment,
+// which wins over the file:
+//
+//	unilb http://10.0.0.5:3000 http://10.0.0.6:3000   (Backends)
+//	unilb -listen :80 ...                              (Listen)
+type Overrides struct {
+	Backends   []Backend
+	Listen     string
+	HealthPath string
+}
+
 // Load reads the file at path, fills in defaults, and checks the result.
-func Load(path string) (*Config, error) {
+func Load(path string) (*Config, error) { return LoadWith(path, Overrides{}) }
+
+// LoadWith is Load plus command-line overrides.
+func LoadWith(path string, o Overrides) (*Config, error) {
 	backendsEnv := os.Getenv(BackendsEnv)
+	quick := len(o.Backends) > 0 || backendsEnv != "" // backends given without a file
 	data, err := os.ReadFile(path)
 	switch {
-	case errors.Is(err, os.ErrNotExist) && backendsEnv != "":
-		data = nil // no file is fine: ULB_BACKENDS + defaults is a complete config
+	case errors.Is(err, os.ErrNotExist) && quick:
+		data = nil // no file is fine: backends + defaults is a complete config
 	case err != nil:
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
@@ -163,6 +178,20 @@ func Load(path string) (*Config, error) {
 	if backendsEnv != "" {
 		cfg.Backends = ParseBackends(backendsEnv)
 	}
+	if len(o.Backends) > 0 {
+		cfg.Backends = o.Backends
+	}
+	if o.Listen != "" {
+		cfg.Listen = o.Listen
+	}
+	switch {
+	case o.HealthPath != "":
+		cfg.HealthCheck.Path = o.HealthPath
+	case quick && cfg.HealthCheck.Path == "":
+		// Backends given on the fly are usually plain apps with no /health
+		// endpoint: ask for the home page instead (2xx and 3xx are healthy).
+		cfg.HealthCheck.Path = "/"
+	}
 	cfg.applyDefaults()
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
@@ -170,8 +199,9 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-// ParseBackends reads the ULB_BACKENDS format: "name=url" or just "url",
-// separated by commas.
+// ParseBackends reads the UNILB_BACKENDS format: "name=url" or just "url",
+// separated by commas. "http://" is assumed when the scheme is left out, so
+// "localhost:3000" works too.
 func ParseBackends(list string) []Backend {
 	var out []Backend
 	for item := range strings.SplitSeq(list, ",") {
@@ -183,7 +213,11 @@ func ParseBackends(list string) []Backend {
 		if !named {
 			name, u = "", item
 		}
-		out = append(out, Backend{Name: strings.TrimSpace(name), URL: strings.TrimSpace(u)})
+		u = strings.TrimSpace(u)
+		if u != "" && !strings.Contains(u, "://") {
+			u = "http://" + u
+		}
+		out = append(out, Backend{Name: strings.TrimSpace(name), URL: u})
 	}
 	return out
 }
@@ -272,7 +306,11 @@ func (c *Config) applyDefaults() {
 	}
 	for i := range c.Backends {
 		if c.Backends[i].Name == "" {
+			// "10.0.0.5:3000" reads better on the dashboard than the full URL.
 			c.Backends[i].Name = c.Backends[i].URL
+			if u, err := url.Parse(c.Backends[i].URL); err == nil && u.Host != "" {
+				c.Backends[i].Name = u.Host
+			}
 		}
 	}
 }

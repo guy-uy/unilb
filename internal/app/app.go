@@ -1,7 +1,7 @@
 // Package app assembles the whole load balancer from a config: backends,
 // health checks, the proxy, the control plane and the admin API.
 //
-// It lives outside cmd/lb so that tests can start the real thing in-process,
+// It lives outside cmd/unilb so that tests can start the real thing in-process,
 // send it traffic, break its backends, and shut it down again.
 package app
 
@@ -16,12 +16,12 @@ import (
 	"sync"
 	"time"
 
-	"universal-lb/internal/admin"
-	"universal-lb/internal/balancer"
-	"universal-lb/internal/config"
-	"universal-lb/internal/control"
-	"universal-lb/internal/health"
-	"universal-lb/internal/proxy"
+	"github.com/guy-uy/unilb/internal/admin"
+	"github.com/guy-uy/unilb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/config"
+	"github.com/guy-uy/unilb/internal/control"
+	"github.com/guy-uy/unilb/internal/health"
+	"github.com/guy-uy/unilb/internal/proxy"
 )
 
 // App is one running load balancer.
@@ -129,8 +129,12 @@ func (a *App) Start(ctx context.Context) error {
 	a.serve("load balancer", a.proxy, a.proxyLn)
 	a.serve("admin API", a.admin, a.adminLn)
 
-	log.Printf("universal-lb %s: load balancer on %s with %d backends (%s), admin on %s",
-		a.version, a.proxyLn.Addr(), len(a.Backends), a.cfg.Algorithm, a.adminLn.Addr())
+	plural := "s"
+	if len(a.Backends) == 1 {
+		plural = ""
+	}
+	log.Printf("unilb %s: load balancer on %s with %d backend%s (%s), admin on %s",
+		a.version, a.proxyLn.Addr(), len(a.Backends), plural, a.cfg.Algorithm, a.adminLn.Addr())
 	log.Printf("control plane: mode=%s advisor=%s every %s", a.cfg.Control.Mode, a.advisor.Name(), a.cfg.Control.Interval)
 	if !config.IsLoopback(a.cfg.Admin.Listen) && a.cfg.Admin.Token == "" {
 		log.Printf("WARNING: the admin API on %s has no token (admin.insecure is set)", a.cfg.Admin.Listen)

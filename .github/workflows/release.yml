@@ -49,7 +49,7 @@ jobs:
       id-token: write     # keyless signing: GitHub proves who built it
       attestations: write # build provenance
     outputs:
-      image: ghcr.io/${{ github.repository_owner }}/universal-lb
+      image: ghcr.io/${{ github.repository_owner }}/unilb
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,19 +82,19 @@ jobs:
       - id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       # "Built by this workflow, from this commit": verifiable with
-      # `gh attestation verify <file> --repo guy-uy/Universal-LB`.
+      # `gh attestation verify <file> --repo guy-uy/unilb`.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
       - id: digest
         env:
-          IMAGE: ghcr.io/${{ github.repository_owner }}/universal-lb:${{ steps.version.outputs.version }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/unilb:${{ steps.version.outputs.version }}
         run: |
           digest=$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ghcr.io/${{ github.repository_owner }}/universal-lb
+          subject-name: ghcr.io/${{ github.repository_owner }}/unilb
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: true
 

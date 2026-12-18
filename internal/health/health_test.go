@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"universal-lb/internal/balancer"
-	"universal-lb/internal/config"
+	"github.com/guy-uy/unilb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/config"
 )
 
 func TestThresholds(t *testing.T) {
@@ -53,5 +53,37 @@ func TestThresholds(t *testing.T) {
 	c.CheckAll(ctx)
 	if !be.Healthy() {
 		t.Fatal("still down after 2 successes")
+	}
+}
+
+// A redirect proves the app is running (think "/" sending you to /login),
+// so it counts as healthy, and it is NOT followed: the target may be another
+// host. 4xx and 5xx answers count as failures.
+func TestProbeStatusRule(t *testing.T) {
+	cases := []struct {
+		status  int
+		healthy bool
+	}{
+		{http.StatusOK, true},
+		{http.StatusNoContent, true},
+		{http.StatusFound, true},
+		{http.StatusNotFound, false},
+		{http.StatusServiceUnavailable, false},
+	}
+	for _, tc := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tc.status == http.StatusFound {
+				http.Redirect(w, r, "http://unreachable.invalid/login", tc.status)
+				return
+			}
+			w.WriteHeader(tc.status)
+		}))
+		u, _ := url.Parse(srv.URL)
+		be := balancer.NewBackend("app", u, 1)
+		c := NewChecker([]*balancer.Backend{be}, config.HealthCheck{Path: "/", Timeout: time.Second})
+		if got := c.probe(context.Background(), be); got != tc.healthy {
+			t.Errorf("status %d: healthy = %v, want %v", tc.status, got, tc.healthy)
+		}
+		srv.Close()
 	}
 }

@@ -1,11 +1,11 @@
 # Universal Load Balancer on Kubernetes.
 #
-#   kubectl create namespace universal-lb
-#   kubectl -n universal-lb create secret generic universal-lb \
+#   kubectl create namespace unilb
+#   kubectl -n unilb create secret generic unilb \
 #     --from-literal=admin-token="$(openssl rand -hex 24)"
 #   # edit the backends in the ConfigMap below, then:
-#   kubectl -n universal-lb apply -f universal-lb.yaml
-#   kubectl -n universal-lb port-forward deploy/universal-lb 9090   # dashboard on localhost:9090
+#   kubectl -n unilb apply -f unilb.yaml
+#   kubectl -n unilb port-forward deploy/unilb 9090   # dashboard on localhost:9090
 #
 # One replica: the control plane keeps its state (pending suggestions,
 # history) in memory, so two replicas would each make their own decisions.
@@ -13,7 +13,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: universal-lb
+  name: unilb
 data:
   config.yaml: |
     listen: ":8080"
@@ -30,13 +30,13 @@ data:
     control:
       mode: suggest
       advisor: rules
-      feedback_file: /var/lib/universal-lb/feedback.jsonl
+      feedback_file: /var/lib/unilb/feedback.jsonl
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: universal-lb
-  labels: { app: universal-lb }
+  name: unilb
+  labels: { app: unilb }
 spec:
   replicas: 1
   strategy:
@@ -44,10 +44,10 @@ spec:
     type: RollingUpdate
     rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
   selector:
-    matchLabels: { app: universal-lb }
+    matchLabels: { app: unilb }
   template:
     metadata:
-      labels: { app: universal-lb }
+      labels: { app: unilb }
       annotations:
         # Changing the config changes this value, which restarts the pod.
         # (Update it by hand, or let Kustomize/Helm do it.)
@@ -62,12 +62,12 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: lb
-          image: ghcr.io/guy-uy/universal-lb:0.1.0 # pin a version; never :latest in production
-          args: ["-config", "/etc/universal-lb/config.yaml"]
+          image: ghcr.io/guy-uy/unilb:0.1.0 # pin a version; never :latest in production
+          args: ["-config", "/etc/unilb/config.yaml"]
           env:
-            - name: ULB_ADMIN_TOKEN
+            - name: UNILB_ADMIN_TOKEN
               valueFrom:
-                secretKeyRef: { name: universal-lb, key: admin-token }
+                secretKeyRef: { name: unilb, key: admin-token }
             - name: TZ
               value: UTC # the zone policy hours are read in
           ports:
@@ -91,11 +91,11 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           volumeMounts:
-            - { name: config, mountPath: /etc/universal-lb, readOnly: true }
-            - { name: data, mountPath: /var/lib/universal-lb }
+            - { name: config, mountPath: /etc/unilb, readOnly: true }
+            - { name: data, mountPath: /var/lib/unilb }
       volumes:
         - name: config
-          configMap: { name: universal-lb }
+          configMap: { name: unilb }
         # The AI feedback dataset. emptyDir is lost when the pod is replaced:
         # use a PersistentVolumeClaim to keep it.
         - name: data
@@ -105,10 +105,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: universal-lb
+  name: unilb
 spec:
   type: LoadBalancer
-  selector: { app: universal-lb }
+  selector: { app: unilb }
   ports:
     - { name: http, port: 80, targetPort: http }
 ---
@@ -116,9 +116,9 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: universal-lb-admin
+  name: unilb-admin
 spec:
   type: ClusterIP
-  selector: { app: universal-lb }
+  selector: { app: unilb }
   ports:
     - { name: admin, port: 9090, targetPort: admin }

@@ -5,38 +5,38 @@
 #
 #   scripts/smoke-test.sh <image> [expected-version]
 #
-# Needs the demo backend image (built here if missing): ulb-demo-backend
+# Needs the demo backend image (built here if missing): unilb-demo-backend
 set -euo pipefail
 
 image=${1:?usage: smoke-test.sh <image> [expected-version]}
 want_version=${2:-}
 token="smoke-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-net="ulb-smoke-$$"
+net="unilb-smoke-$$"
 
 cleanup() {
-  docker rm -f ulb-smoke-lb ulb-smoke-a ulb-smoke-b > /dev/null 2>&1 || true
+  docker rm -f unilb-smoke-lb unilb-smoke-a unilb-smoke-b > /dev/null 2>&1 || true
   docker network rm "$net" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
-fail() { echo "FAIL: $*" >&2; docker logs ulb-smoke-lb 2>&1 | tail -20 >&2 || true; exit 1; }
+fail() { echo "FAIL: $*" >&2; docker logs unilb-smoke-lb 2>&1 | tail -20 >&2 || true; exit 1; }
 
-if ! docker image inspect ulb-demo-backend > /dev/null 2>&1; then
-  docker build -q --target demo-backend -t ulb-demo-backend "$(dirname "$0")/.." > /dev/null
+if ! docker image inspect unilb-demo-backend > /dev/null 2>&1; then
+  docker build -q --target demo-backend -t unilb-demo-backend "$(dirname "$0")/.." > /dev/null
 fi
 
 docker network create "$net" > /dev/null
-docker run -d --name ulb-smoke-a --network "$net" ulb-demo-backend -port 9001 -name a > /dev/null
-docker run -d --name ulb-smoke-b --network "$net" ulb-demo-backend -port 9001 -name b > /dev/null
-docker run -d --name ulb-smoke-lb --network "$net" -p 127.0.0.1:18080:8080 -p 127.0.0.1:19090:9090 \
+docker run -d --name unilb-smoke-a --network "$net" unilb-demo-backend -port 9001 -name a > /dev/null
+docker run -d --name unilb-smoke-b --network "$net" unilb-demo-backend -port 9001 -name b > /dev/null
+docker run -d --name unilb-smoke-lb --network "$net" -p 127.0.0.1:18080:8080 -p 127.0.0.1:19090:9090 \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-  -e ULB_BACKENDS="a=http://ulb-smoke-a:9001,b=http://ulb-smoke-b:9001" \
-  -e ULB_ADMIN_TOKEN="$token" "$image" > /dev/null
+  -e UNILB_BACKENDS="a=http://unilb-smoke-a:9001,b=http://unilb-smoke-b:9001" \
+  -e UNILB_ADMIN_TOKEN="$token" "$image" > /dev/null
 
 echo "waiting for the container to report healthy..."
 for _ in $(seq 1 30); do
-  status=$(docker inspect ulb-smoke-lb --format '{{.State.Health.Status}}')
+  status=$(docker inspect unilb-smoke-lb --format '{{.State.Health.Status}}')
   [ "$status" = healthy ] && break
-  [ "$(docker inspect ulb-smoke-lb --format '{{.State.Running}}')" = true ] || fail "container exited"
+  [ "$(docker inspect unilb-smoke-lb --format '{{.State.Running}}')" = true ] || fail "container exited"
   sleep 1
 done
 [ "$status" = healthy ] || fail "not healthy after 30 s (status: $status)"
@@ -56,14 +56,14 @@ code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19090/backends)
 curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:19090/backends > /dev/null || fail "admin API with token"
 
 # 3. A backend dies: users don't notice.
-docker rm -f ulb-smoke-b > /dev/null
+docker rm -f unilb-smoke-b > /dev/null
 for _ in $(seq 1 20); do
   curl -fsS -o /dev/null http://127.0.0.1:18080/ || fail "request failed after a backend died"
 done
 
 # 4. Graceful stop: exit code 0 on SIGTERM.
-docker stop -t 20 ulb-smoke-lb > /dev/null
-exit_code=$(docker inspect ulb-smoke-lb --format '{{.State.ExitCode}}')
+docker stop -t 20 unilb-smoke-lb > /dev/null
+exit_code=$(docker inspect unilb-smoke-lb --format '{{.State.ExitCode}}')
 [ "$exit_code" = 0 ] || fail "exit code $exit_code after SIGTERM, want 0"
 
 echo "smoke test passed: $image"

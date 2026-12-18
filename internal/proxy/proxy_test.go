@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"universal-lb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/balancer"
 )
 
 // End-to-end: real HTTP servers as backends, a real request through the proxy.

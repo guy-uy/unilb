@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"universal-lb/internal/balancer"
-	"universal-lb/internal/config"
+	"github.com/guy-uy/unilb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/config"
 )
 
 func TestPassiveFailuresMarkDown(t *testing.T) {

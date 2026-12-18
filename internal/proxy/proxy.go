@@ -9,7 +9,7 @@ import (
 	"net/http/httputil"
 	"time"
 
-	"universal-lb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/balancer"
 )
 
 // Options tune how the proxy behaves.

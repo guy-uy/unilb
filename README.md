@@ -1,4 +1,4 @@
-# Universal LB
+# UniLB
 
 **A tiny reverse proxy and load balancer with an AI co-pilot that you supervise.**
 
@@ -7,7 +7,7 @@ It spreads the traffic, routes around failures, and an optional *local* AI
 suggests how to rebalance, explained in plain English. Nothing changes unless
 you approve it, or until you let it act on its own.
 
-[![CI](https://github.com/guy-uy/Universal-LB/actions/workflows/ci.yml/badge.svg)](https://github.com/guy-uy/Universal-LB/actions/workflows/ci.yml)
+[![CI](https://github.com/guy-uy/unilb/actions/workflows/ci.yml/badge.svg)](https://github.com/guy-uy/unilb/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8?logo=go&logoColor=white)
 ![Image](https://img.shields.io/badge/image-%3C20%20MB-2496ED?logo=docker&logoColor=white)
 
@@ -34,34 +34,39 @@ you approve it, or until you let it act on its own.
 
 ## Quick start
 
-**Try the demo**: the load balancer and three fake backends, one of them slow.
+**See it in 10 seconds**: one command starts UniLB, three built-in demo
+backends (one of them slow) and some traffic.
 
 ```sh
-printf 'ULB_ADMIN_TOKEN=%s\nTZ=Europe/London\n' "$(openssl rand -hex 24)" > .env
-docker compose up --build
+go run github.com/guy-uy/unilb/cmd/unilb@latest -demo
 ```
 
-Open the dashboard at http://localhost:9090 (paste the token from `.env`),
-then send some traffic to http://localhost:8080. Within about 20 seconds, the
-advisor suggests turning down the slow backend and explains why.
+Open http://127.0.0.1:9090 and watch the traffic flow. Within about 10
+seconds the advisor suggests turning down the slow backend. Hover the
+suggestion to preview the new split, then approve it.
 
-**Run it in front of your own servers:**
+**Put it in front of your own servers**: list them, that's the whole setup.
+
+```sh
+unilb localhost:3000 localhost:3001                  # names come from host:port
+unilb web=10.0.0.5:80 api=https://10.0.0.6:8443      # or name them
+unilb -listen :80 -health /healthz app1:8080 app2:8080
+```
+
+No config file needed: the proxy listens on `:8080`, the dashboard on
+`127.0.0.1:9090`, and health checks ask for `/` (any 2xx or 3xx counts as
+up). Add a `config.yaml` when you want more.
+
+**With Docker:**
 
 ```sh
 docker run -d -p 8080:8080 -p 127.0.0.1:9090:9090 \
-  -e ULB_BACKENDS="web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80" \
-  -e ULB_ADMIN_TOKEN="$(openssl rand -hex 24)" \
-  ghcr.io/guy-uy/universal-lb
+  -e UNILB_ADMIN_TOKEN="$(openssl rand -hex 24)" \
+  ghcr.io/guy-uy/unilb 10.0.0.5:80 10.0.0.6:80
 ```
 
-**Without Docker** (Go 1.27+):
-
-```sh
-go run ./cmd/testbackend -port 9001 -name server-1 &
-go run ./cmd/testbackend -port 9002 -name server-2 -delay 300ms &
-go run ./cmd/testbackend -port 9003 -name server-3 &
-go run ./cmd/lb -config config.yaml
-```
+Or the full demo with Compose, local AI included:
+`docker compose -f compose.yaml -f compose.ai.yaml up` (see the guide below).
 
 More setups (Compose with the local AI, systemd, Kubernetes) are in
 **[docs/deployment.md](docs/deployment.md)**.
@@ -137,9 +142,9 @@ every option. The common settings can also come from the environment:
 
 | Variable | Purpose |
 |---|---|
-| `ULB_BACKENDS` | backends without a config file: `name=url,name=url` |
-| `ULB_ADMIN_TOKEN` | protects the admin API and dashboard (required when exposed) |
-| `ULB_CONFIG` | path of the config file |
+| `UNILB_BACKENDS` | backends without a config file: `name=url,name=url` |
+| `UNILB_ADMIN_TOKEN` | protects the admin API and dashboard (required when exposed) |
+| `UNILB_CONFIG` | path of the config file |
 | `TZ` | time zone for policy hours |
 
 ## Admin API
@@ -189,7 +194,7 @@ detector, a vulnerability scan, a workflow security audit and a container
 smoke test. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```
-cmd/lb              the load balancer
+cmd/unilb              the load balancer
 cmd/testbackend     a fake backend (-delay simulates a slow machine)
 cmd/advisor-eval    the advisor benchmark
 internal/proxy      request forwarding and safe retries

@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"universal-lb/internal/config"
+	"github.com/guy-uy/unilb/internal/config"
 )
 
 // ---------- helpers ----------

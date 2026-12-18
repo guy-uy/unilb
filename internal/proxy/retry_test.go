@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"universal-lb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/balancer"
 )
 
 // deadBackend returns a backend whose server has been shut down,

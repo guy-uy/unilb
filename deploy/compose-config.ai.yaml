@@ -33,7 +33,7 @@ control:
   # CPU-only machines need a long interval: a decision can take 10-20 s
   # there. With a GPU, 10s works (about 2 s per decision).
   interval: 30s
-  feedback_file: /var/lib/universal-lb/feedback.jsonl
+  feedback_file: /var/lib/unilb/feedback.jsonl
   policy: "server-3 is an old machine: keep its traffic low during working hours (09:00-18:00)."
   ollama:
     url: http://ollama:11434 # the compose service name

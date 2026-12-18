@@ -50,11 +50,25 @@ func (r Rules) Advise(_ context.Context, obs Observation) ([]Suggestion, error) 
 			}
 
 		case b.LatencyVsOthers > r.SlowRatio && b.LatencyTrend != "falling":
-			add(b, ActionDecrease, "%.0fms is %.1fx slower than the others", b.AvgLatencyMs, b.LatencyVsOthers)
+			add(b, ActionDecrease, "%.0fms is %s slower than the others", b.AvgLatencyMs, times(b.LatencyVsOthers))
 
 		case b.LatencyVsOthers > 0 && b.LatencyVsOthers <= r.RecoverRatio && b.Scale < 100:
 			add(b, ActionIncrease, "%.0fms is back to normal (%.1fx the others)", b.AvgLatencyMs, b.LatencyVsOthers)
 		}
 	}
 	return out, nil
+}
+
+// times says how many times slower, the way a person would: "3.4x",
+// "42x", and "over 100x" when the others answer in a millisecond or less
+// and the exact ratio ("1004.0x") would only be noise.
+func times(ratio float64) string {
+	switch {
+	case ratio > 100:
+		return "over 100x"
+	case ratio >= 10:
+		return fmt.Sprintf("%.0fx", ratio)
+	default:
+		return fmt.Sprintf("%.1fx", ratio)
+	}
 }

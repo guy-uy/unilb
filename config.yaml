@@ -89,7 +89,7 @@ admin:
   # Changes made through it (like weights) last until the LB restarts.
   listen: "127.0.0.1:9090"
   # To reach it from other machines, listen on ":9090" AND set a token in the
-  # environment (never in this file): ULB_ADMIN_TOKEN=<openssl rand -hex 24>.
+  # environment (never in this file): UNILB_ADMIN_TOKEN=<openssl rand -hex 24>.
   # Without a token the load balancer refuses to start, unless you add
   # "insecure: true" for a network you fully trust.
 
