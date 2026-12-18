@@ -45,6 +45,20 @@ control:
   interval: 10s
   min_scale: 10            # guardrail: never below 10% of your weight
   cooldown: 30s            # guardrail: leave a backend alone 30s after changing it
+
+  # The "brain" that makes the suggestions:
+  #   rules  - simple if-statements, no install needed
+  #   ollama - a local AI model (free, private). Install https://ollama.com, then: ollama pull llama3.2
+  advisor: ollama
+  ollama:
+    url: http://127.0.0.1:11434
+    model: llama3.2        # any model you've pulled; bigger = smarter but slower
+    effort: low            # low: answer directly (any model)
+                           # medium: think first (needs a thinking model, e.g. qwen3)
+                           # high: think + look at the last few observations too
+    timeout: 7s            # max wait for one answer (must be < interval)
+    fallback: rules        # if the model fails or is too slow: rules | none
+
   rules:
     min_samples: 10        # requests needed in a window before judging a backend
     slow_ratio: 3          # "slow" = 3x slower than the other backends

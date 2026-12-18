@@ -1,8 +1,8 @@
 # Universal Load Balancer
 
-A lightweight HTTP load balancer written in Go, growing into an **AI-assisted** load balancer: a fast, simple data plane routes every request, and a separate control plane (rules today, an AI model chosen per load balancer next) tunes it. The user can always see and override what it does.
+A lightweight HTTP load balancer written in Go, growing into an **AI-assisted** load balancer: a fast, simple data plane routes every request, and a separate control plane (rules, or a local AI model chosen per load balancer) tunes it. The user can always see and override what it does.
 
-> Status: round robin, weighted round robin and least-connections; active and passive health checks; safe retries; live per-backend stats; a rule-based control plane with off / suggest / auto modes and guardrails; an admin API.
+> Status: round robin, weighted round robin and least-connections; active and passive health checks; safe retries; live per-backend stats; a control plane with off / suggest / auto modes and guardrails, driven by rules or a local AI model (Ollama); an admin API.
 
 ## Architecture
 
@@ -27,7 +27,7 @@ Client ──▶  │ proxy ──▶ Balancer (weight × scale) ──▶ backe
 - `internal/balancer`: `Backend`, live `Stats`, the `Balancer` interface and the algorithms
 - `internal/health`: active and passive health checks with up/down thresholds
 - `internal/proxy`: forwards requests with `httputil.ReverseProxy`, retries safe requests
-- `internal/control`: the control plane: `Advisor` interface, rule-based advisor, controller with modes and guardrails
+- `internal/control`: the control plane: `Advisor` interface, rule-based and Ollama advisors, fallback, controller with modes and guardrails
 - `internal/admin`: control panel API
 
 ## Run it locally
@@ -81,7 +81,32 @@ Every suggestion passes **guardrails** first, whoever made it:
 - at most halve or double per step
 - a backend changed recently is left alone during the `cooldown`
 - locked or unhealthy backends are never touched
+- changes smaller than 10 points are ignored (dead zone), except to reach a limit
 - if the advisor fails or times out, nothing changes
+
+## AI advisor (local, via Ollama)
+
+The advisor can be a local model running in [Ollama](https://ollama.com): free, and nothing leaves the machine.
+
+```
+ollama pull llama3.2
+```
+
+```yaml
+control:
+  advisor: ollama
+  ollama:
+    model: llama3.2   # any pulled model; bigger = smarter but slower
+    effort: low       # low: answer directly | medium: think first | high: think + see recent history
+    timeout: 7s       # must be shorter than control.interval
+    fallback: rules   # used when the model fails, is too slow, or answers nonsense
+```
+
+Each load balancer has its own config, so each can use a different model and effort. `medium` and `high` need a model that supports thinking (e.g. `qwen3`); the load balancer checks this at startup and warns you.
+
+How it works: every tick, the observation (with pre-computed `latency_vs_others` and `latency_trend`, since small models are bad at arithmetic) is sent to `/api/chat` with a JSON schema (structured output) and an answer-length cap (small models sometimes write endlessly). Suggestions for unknown backends, duplicates and no-op changes are dropped, then the controller's guardrails apply. The history records which advisor made each decision; the model can't fake that field.
+
+Note: small models like llama3.2 (3B) follow the format reliably but their judgement is shaky. Keep `mode: suggest` until you trust the model you use.
 
 ## Test
 
@@ -95,6 +120,7 @@ go test ./...
 2. ✅ Passive health checks, safe retries, weighted round robin
 3. ✅ Live stats, least-connections, admin API
 4. ✅ Control plane with rule-based tuning, off / suggest / auto modes, guardrails
-5. AI advisor with per-LB model and effort
-6. Security levels (none → API key → TLS → mTLS) and a dashboard
-7. Docker image, single-binary releases, multiple LBs
+5. ✅ Local AI advisor (Ollama) with per-LB model and effort, rules fallback
+6. Web UI: connections, latency and quality stats, network map, control of the advisor
+7. Security levels (none → API key → TLS → mTLS)
+8. Docker image, single-binary releases, multiple LBs

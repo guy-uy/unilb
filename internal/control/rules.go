@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"fmt"
-	"slices"
 )
 
 // Rules is a simple, predictable advisor: a few if-statements about latency.
@@ -38,15 +37,15 @@ func (r Rules) Advise(_ context.Context, obs Observation) ([]Suggestion, error) 
 
 		if b.Requests < r.MinSamples {
 			if b.Scale < 100 {
-				out = append(out, Suggestion{b.Name, b.Scale * 2,
-					fmt.Sprintf("only %d requests recently, too few to judge: raising it to re-test", b.Requests)})
+				out = append(out, Suggestion{Backend: b.Name, Scale: b.Scale * 2, Source: r.Name(),
+					Reason: fmt.Sprintf("only %d requests recently, too few to judge: raising it to re-test", b.Requests)})
 			}
 			continue
 		}
 
 		// Compare with the median latency of the OTHER backends that have data.
 		// (The median is the middle value, so one extreme backend can't skew it.)
-		median, ok := r.othersMedian(obs, b.Name)
+		median, ok := medianLatencyOfOthers(obs.Backends, b.Name, r.MinSamples)
 		if !ok || b.AvgLatencyMs <= 0 {
 			continue // nothing to compare with
 		}
@@ -54,30 +53,12 @@ func (r Rules) Advise(_ context.Context, obs Observation) ([]Suggestion, error) 
 
 		switch {
 		case ratio > r.SlowRatio:
-			out = append(out, Suggestion{b.Name, b.Scale / 2,
-				fmt.Sprintf("%.0fms is %.1fx slower than the others (%.0fms)", b.AvgLatencyMs, ratio, median)})
+			out = append(out, Suggestion{Backend: b.Name, Scale: b.Scale / 2, Source: r.Name(),
+				Reason: fmt.Sprintf("%.0fms is %.1fx slower than the others (%.0fms)", b.AvgLatencyMs, ratio, median)})
 		case ratio <= r.RecoverRatio && b.Scale < 100:
-			out = append(out, Suggestion{b.Name, b.Scale * 2,
-				fmt.Sprintf("%.0fms is back to normal (others: %.0fms)", b.AvgLatencyMs, median)})
+			out = append(out, Suggestion{Backend: b.Name, Scale: b.Scale * 2, Source: r.Name(),
+				Reason: fmt.Sprintf("%.0fms is back to normal (others: %.0fms)", b.AvgLatencyMs, median)})
 		}
 	}
 	return out, nil
-}
-
-func (r Rules) othersMedian(obs Observation, except string) (float64, bool) {
-	var lat []float64
-	for _, b := range obs.Backends {
-		if b.Name != except && b.Healthy && b.Requests >= r.MinSamples && b.AvgLatencyMs > 0 {
-			lat = append(lat, b.AvgLatencyMs)
-		}
-	}
-	if len(lat) == 0 {
-		return 0, false
-	}
-	slices.Sort(lat)
-	mid := len(lat) / 2
-	if len(lat)%2 == 0 {
-		return (lat[mid-1] + lat[mid]) / 2, true
-	}
-	return lat[mid], true
 }

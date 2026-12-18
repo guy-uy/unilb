@@ -29,7 +29,18 @@ type Control struct {
 	Interval time.Duration `yaml:"interval"`  // how often it looks and decides
 	MinScale int           `yaml:"min_scale"` // lowest % it may turn a backend down to
 	Cooldown time.Duration `yaml:"cooldown"`  // wait this long before changing the same backend again
+	Advisor  string        `yaml:"advisor"`   // rules | ollama
 	Rules    Rules         `yaml:"rules"`
+	Ollama   Ollama        `yaml:"ollama"`
+}
+
+// Ollama configures the local AI advisor.
+type Ollama struct {
+	URL      string        `yaml:"url"`
+	Model    string        `yaml:"model"`
+	Effort   string        `yaml:"effort"`   // low | medium | high
+	Timeout  time.Duration `yaml:"timeout"`  // max wait for one answer; must be shorter than control.interval
+	Fallback string        `yaml:"fallback"` // rules | none: what to use when the model fails
 }
 
 // Rules tunes the rule-based advisor.
@@ -123,6 +134,24 @@ func (c *Config) applyDefaults() {
 	if ctl.Cooldown == 0 {
 		ctl.Cooldown = 30 * time.Second
 	}
+	if ctl.Advisor == "" {
+		ctl.Advisor = "rules" // works everywhere, no install needed
+	}
+	if ctl.Ollama.URL == "" {
+		ctl.Ollama.URL = "http://127.0.0.1:11434"
+	}
+	if ctl.Ollama.Model == "" {
+		ctl.Ollama.Model = "llama3.2"
+	}
+	if ctl.Ollama.Effort == "" {
+		ctl.Ollama.Effort = "low"
+	}
+	if ctl.Ollama.Timeout == 0 {
+		ctl.Ollama.Timeout = ctl.Interval * 2 / 3
+	}
+	if ctl.Ollama.Fallback == "" {
+		ctl.Ollama.Fallback = "rules"
+	}
 	if ctl.Rules.MinSamples == 0 {
 		ctl.Rules.MinSamples = 10
 	}
@@ -200,6 +229,26 @@ func (c *Config) validate() error {
 	}
 	if ctl.Rules.RecoverRatio < 1 || ctl.Rules.SlowRatio <= ctl.Rules.RecoverRatio {
 		return errors.New("control.rules: need 1 <= recover_ratio < slow_ratio")
+	}
+	switch ctl.Advisor {
+	case "rules":
+	case "ollama":
+		switch ctl.Ollama.Effort {
+		case "low", "medium", "high":
+		default:
+			return fmt.Errorf("control.ollama.effort must be low, medium or high, got %q", ctl.Ollama.Effort)
+		}
+		switch ctl.Ollama.Fallback {
+		case "rules", "none":
+		default:
+			return fmt.Errorf("control.ollama.fallback must be rules or none, got %q", ctl.Ollama.Fallback)
+		}
+		// The model must answer before the next tick, with time left for the fallback.
+		if ctl.Ollama.Timeout >= ctl.Interval {
+			return errors.New("control.ollama.timeout must be shorter than control.interval")
+		}
+	default:
+		return fmt.Errorf("control.advisor must be rules or ollama, got %q", ctl.Advisor)
 	}
 	if c.HealthCheck.Timeout >= c.HealthCheck.Interval {
 		return errors.New("health_check.timeout must be shorter than health_check.interval")

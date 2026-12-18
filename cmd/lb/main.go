@@ -78,11 +78,7 @@ func main() {
 	// 6. The control plane: looks at the stats every few seconds and
 	// suggests (or makes) traffic adjustments.
 	mode, _ := control.ParseMode(cfg.Control.Mode) // already validated in config.Load
-	advisor := control.Rules{
-		MinSamples:   cfg.Control.Rules.MinSamples,
-		SlowRatio:    cfg.Control.Rules.SlowRatio,
-		RecoverRatio: cfg.Control.Rules.RecoverRatio,
-	}
+	advisor := buildAdvisor(ctx, cfg.Control)
 	ctrl := control.New(backends, advisor, control.Settings{
 		Mode:     mode,
 		Interval: cfg.Control.Interval,
@@ -116,4 +112,34 @@ func main() {
 	}
 	adminServer.Shutdown(shutdownCtx)
 	log.Println("bye")
+}
+
+// buildAdvisor creates the "brain" chosen in the config.
+func buildAdvisor(ctx context.Context, c config.Control) control.Advisor {
+	rules := control.Rules{
+		MinSamples:   c.Rules.MinSamples,
+		SlowRatio:    c.Rules.SlowRatio,
+		RecoverRatio: c.Rules.RecoverRatio,
+	}
+	if c.Advisor != "ollama" {
+		return rules
+	}
+
+	effort, _ := control.ParseEffort(c.Ollama.Effort) // already validated
+	ai := control.NewOllama(c.Ollama.URL, c.Ollama.Model, effort, c.Ollama.Timeout)
+
+	// Check the model in the background: loading it can take a minute, and
+	// the load balancer should start serving traffic right away.
+	go func() {
+		checkCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		if err := ai.Check(checkCtx); err != nil {
+			log.Printf("control: WARNING: %v", err)
+		}
+	}()
+
+	if c.Ollama.Fallback == "rules" {
+		return control.WithFallback{Primary: ai, Fallback: rules}
+	}
+	return ai
 }
