@@ -1,0 +1,92 @@
+# Continuous Integration: runs on every push and pull request.
+# Nothing gets merged unless format, lint, tests (with the race detector),
+# the vulnerability scan and cross-platform builds all pass.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["**"] # tags are handled by the release workflow (see docs/cd-plan.md)
+  pull_request:
+
+# A new push to the same branch cancels the run still going for the old one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: CI only needs to read the code.
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint & format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go.mod and go.sum are tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The load balancer is meant to run anywhere, so test on all three.
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test with race detector and coverage
+        if: matrix.os == 'ubuntu-latest'
+        # -race finds unsafe concurrent access (the atomic/mutex lessons);
+        # -count=1 disables the test cache so every run really runs.
+        run: go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
+      - name: Test
+        if: matrix.os != 'ubuntu-latest'
+        run: go test -count=1 ./...
+      - name: Coverage summary
+        if: matrix.os == 'ubuntu-latest'
+        run: go tool cover -func=coverage.out | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
+
+  vulncheck:
+    name: Vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      # Reports known vulnerabilities only in code paths we actually call.
+      - uses: golang/govulncheck-action@v1
+        with:
+          go-version-file: go.mod
+
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 } # Raspberry Pi, ARM cloud VMs
+          - { goos: windows, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 } # Apple Silicon
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Cross-compile
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0" # a fully static binary: copy it anywhere and run it
+        run: go build -trimpath -ldflags="-s -w" -o /dev/null ./cmd/lb

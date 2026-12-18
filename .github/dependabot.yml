@@ -1,0 +1,12 @@
+# Dependabot opens pull requests when a dependency or a GitHub Action has an
+# update, so security fixes don't go unnoticed. CI tests each one.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

@@ -1,19 +1,22 @@
 # Universal Load Balancer
 
+[![CI](https://github.com/guy-uy/Universal-LB/actions/workflows/ci.yml/badge.svg)](https://github.com/guy-uy/Universal-LB/actions/workflows/ci.yml)
+
 A lightweight HTTP load balancer written in Go, growing into an **AI-assisted** load balancer: a fast, simple data plane routes every request, and a separate control plane (rules, or a local AI model chosen per load balancer) tunes it. The user can always see and override what it does.
 
-> Status: round robin, weighted round robin and least-connections; active and passive health checks; safe retries; live per-backend stats; a control plane with off / suggest / auto modes and guardrails, driven by rules or a local AI model (Ollama); an admin API.
+> Status: round robin, weighted round robin and least-connections; active and passive health checks; safe retries; live per-backend stats; a control plane with off / suggest / auto modes, a fact-checking verifier and guardrails, driven by rules or a local AI model (Ollama) that also follows plain-English policies; an admin API and a web dashboard; CI on every push.
 
 ## Architecture
 
 ```
             ┌──────────── CONTROL PLANE (every few seconds) ─────────────┐
-            │  stats ──▶ Advisor (rules, later AI) ──▶ suggestions        │
+            │  stats + policy ──▶ Advisor (rules or local AI) ──▶ actions │
             │                                  │                         │
+            │     Verify (veto what contradicts the numbers)             │
             │           guardrails + mode (off / suggest / auto)         │
             │                                  │        ▲ approve / lock │
             └──────────────────────────────────┼────────┼────────────────┘
-                                               ▼        │ admin API (you)
+                                               ▼        │ dashboard / admin API (you)
                                      backend "scale" (1-100% of your weight)
             ┌──────────── DATA PLANE (every request) ──────────────────┐
 Client ──▶  │ proxy ──▶ Balancer (weight × scale) ──▶ backend servers   │
@@ -28,7 +31,8 @@ Client ──▶  │ proxy ──▶ Balancer (weight × scale) ──▶ backe
 - `internal/health`: active and passive health checks with up/down thresholds
 - `internal/proxy`: forwards requests with `httputil.ReverseProxy`, retries safe requests
 - `internal/control`: the control plane: `Advisor` interface, rule-based and Ollama advisors, fallback, controller with modes and guardrails
-- `internal/admin`: control panel API
+- `internal/admin`: control panel API and the embedded web dashboard (`internal/admin/ui`)
+- `cmd/advisor-eval`: benchmarks advisors (rules and AI models) on labeled scenarios
 
 ## Run it locally
 
@@ -45,6 +49,8 @@ Start the load balancer:
 ```
 go run ./cmd/lb -config config.yaml
 ```
+
+Open the dashboard at **http://127.0.0.1:9090/**.
 
 Send requests and watch the `X-Served-By` header:
 
@@ -63,7 +69,12 @@ Listens on `127.0.0.1:9090` by default (this machine only).
 | `PUT /backends/{name}/lock` `{"locked": true}` | control plane hands off; scale back to 100% |
 | `GET /control` | mode, pending suggestions, history of changes |
 | `PUT /control/mode` `{"mode": "auto"}` | switch between off / suggest / auto |
+| `PUT /control/policy` `{"policy": "..."}` | plain-English guidance for the AI advisor |
 | `POST /control/suggestions/{id}/approve` | apply a pending suggestion |
+| `POST /control/suggestions/{id}/reject` | discard a pending suggestion (recorded as feedback) |
+| `GET /` | the web dashboard |
+
+Changes from other websites are refused (Go's `CrossOriginProtection`, against CSRF), and the dashboard is served with a strict Content-Security-Policy.
 
 ```
 curl.exe http://127.0.0.1:9090/control
@@ -72,7 +83,9 @@ curl.exe -X POST http://127.0.0.1:9090/control/suggestions/3/approve
 
 ## Control plane
 
-Every `interval`, the controller gives the advisor an observation (per backend: health, weight, scale, traffic share, requests, failures and latency during the window) and gets back suggestions like "server-2 → 50%, because it's 19x slower than the others".
+Every `interval`, the controller gives the advisor an observation (per backend: health, weight, scale, traffic share, requests, error rate, latency compared with the others and its trend, platform and notes, plus the local time and your policy) and gets back suggestions like "server-2 → 50%, because it's 19x slower than the others".
+
+Every suggestion is then **verified against the facts**: `Verify` vetoes raising a failing or slow backend, lowering a healthy one without a policy reason, and judging a backend with too little data. Vetoes are shown in the dashboard and in `GET /control`.
 
 What happens next depends on the **mode**: `off` (the advisor isn't even asked), `suggest` (shown in `GET /control`, waiting for your approval) or `auto` (applied).
 
@@ -112,7 +125,10 @@ Note: small models like llama3.2 (3B) follow the format reliably but their judge
 
 ```
 go test ./...
+go run ./cmd/advisor-eval -advisors rules
 ```
+
+CI (GitHub Actions) runs on every push and pull request: `golangci-lint` (including gofmt), tests on Linux (with the race detector), Windows and macOS, `govulncheck`, and cross-compiled builds for Linux, Windows and macOS. The release and deployment plan is in [docs/cd-plan.md](docs/cd-plan.md).
 
 ## Roadmap
 
@@ -121,6 +137,6 @@ go test ./...
 3. ✅ Live stats, least-connections, admin API
 4. ✅ Control plane with rule-based tuning, off / suggest / auto modes, guardrails
 5. ✅ Local AI advisor (Ollama) with per-LB model and effort, rules fallback
-6. Web UI: connections, latency and quality stats, network map, control of the advisor
+6. ✅ Web dashboard, verified AI actions, plain-English policies, evaluation harness, CI
 7. Security levels (none → API key → TLS → mTLS)
-8. Docker image, single-binary releases, multiple LBs
+8. CD: signed releases, Docker image, deployment ([plan](docs/cd-plan.md)); multiple LBs
