@@ -69,6 +69,11 @@ func (r *Runner) Reload() error {
 		return fmt.Errorf("config not reloaded, the running one stays: %w", err)
 	}
 	r.cur = next
+	// From now on every new connection goes to next. (old.Shutdown, below,
+	// runs in the background: until then old could still take some.)
+	for _, v := range old.views {
+		v.retire()
+	}
 	next.commit() // weights and locks of the backends it took over
 	next.Control.Inherit(old.Control)
 	// The old health checks and AI loop stop now: the new App runs its own,

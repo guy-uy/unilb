@@ -61,29 +61,56 @@ func (s *sharedListener) Close() {
 }
 
 // view returns a listener for one server.
-func (s *sharedListener) view() net.Listener {
-	return &view{s: s, closed: make(chan struct{})}
+func (s *sharedListener) view() *view {
+	return &view{s: s, closed: make(chan struct{}), retired: make(chan struct{})}
 }
 
 type view struct {
-	s      *sharedListener
-	closed chan struct{}
-	once   sync.Once
+	s       *sharedListener
+	closed  chan struct{}
+	retired chan struct{} // a newer server took over: take no new connections
+	once    sync.Once
+	reOnce  sync.Once
 }
 
 func (v *view) Accept() (net.Conn, error) {
-	select {
-	case <-v.closed: // closed views never take another connection
-		return nil, net.ErrClosed
-	default:
-	}
-	select {
-	case c := <-v.s.conns:
-		return c, nil
-	case <-v.closed:
-		return nil, net.ErrClosed
-	case <-v.s.done:
-		return nil, net.ErrClosed
+	for {
+		select {
+		case <-v.closed: // closed views never take another connection
+			return nil, net.ErrClosed
+		case <-v.retired:
+			// Wait for Shutdown to close us: returning an error now would
+			// look like a crash to the server.
+			select {
+			case <-v.closed:
+			case <-v.s.done:
+			}
+			return nil, net.ErrClosed
+		default:
+		}
+		select {
+		case c := <-v.s.conns:
+			select {
+			case <-v.retired:
+				// Retired while taking it: hand it to the newer server.
+				go func() {
+					select {
+					case v.s.conns <- c:
+					case <-v.s.done:
+						c.Close()
+					}
+				}()
+				continue
+			default:
+				return c, nil
+			}
+		case <-v.retired:
+			continue
+		case <-v.closed:
+			return nil, net.ErrClosed
+		case <-v.s.done:
+			return nil, net.ErrClosed
+		}
 	}
 }
 
@@ -91,5 +118,9 @@ func (v *view) Close() error {
 	v.once.Do(func() { close(v.closed) })
 	return nil
 }
+
+// retire stops the view taking new connections; the server keeps the ones
+// it has until it shuts down.
+func (v *view) retire() { v.reOnce.Do(func() { close(v.retired) }) }
 
 func (v *view) Addr() net.Addr { return v.s.ln.Addr() }

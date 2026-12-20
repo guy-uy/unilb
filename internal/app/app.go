@@ -61,6 +61,7 @@ type App struct {
 
 	proxyLn, adminLn, httpsLn net.Listener
 	ports                     map[string]*sharedListener // "proxy", "admin", "https"
+	views                     []*view                    // this App's side of each port
 	owned                     map[*sharedListener]bool   // ports to close at Shutdown
 	reloader                  atomic.Pointer[func() error]
 	started                   time.Time
@@ -204,7 +205,9 @@ func (a *App) start(ctx context.Context, prev *App) error {
 				delete(prev.owned, s)
 				taken = append(taken, s)
 				a.ports[kind], a.owned[s] = s, true
-				return s.view(), nil
+				v := s.view()
+				a.views = append(a.views, v)
+				return v, nil
 			}
 		}
 		s, err := listenShared(addr)
@@ -214,7 +217,9 @@ func (a *App) start(ctx context.Context, prev *App) error {
 		}
 		opened = append(opened, s)
 		a.ports[kind], a.owned[s] = s, true
-		return s.view(), nil
+		v := s.view()
+		a.views = append(a.views, v)
+		return v, nil
 	}
 	var err error
 	if a.proxyLn, err = open("proxy", a.cfg.Listen, "load balancer"); err != nil {

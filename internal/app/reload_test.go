@@ -20,11 +20,15 @@ type reloadRig struct {
 	path   string
 	data   string
 	runner *Runner
+	// A new connection per request: a kept-alive one stays with the server
+	// it was opened to (the old config, briefly, after a reload).
+	http *http.Client
 }
 
 func newReloadRig(t *testing.T, body string) *reloadRig {
 	t.Helper()
-	r := &reloadRig{t: t, path: filepath.Join(t.TempDir(), "config.yaml"), data: t.TempDir()}
+	r := &reloadRig{t: t, path: filepath.Join(t.TempDir(), "config.yaml"), data: t.TempDir(),
+		http: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second}}
 	r.write(body)
 	cfg, err := config.Load(r.path)
 	if err != nil {
@@ -60,7 +64,7 @@ func (r *reloadRig) call(host string) string {
 	r.t.Helper()
 	req, _ := http.NewRequest("GET", "http://"+r.runner.App().ProxyAddr()+"/", nil)
 	req.Host = host
-	resp, err := client.Do(req)
+	resp, err := r.http.Do(req)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -92,8 +96,10 @@ https: {listen: "127.0.0.1:0", redirect: false} # keep plain HTTP answering, for
 	if after == before || after.ProxyAddr() != proxyAddr || after.AdminAddr() != adminAddr {
 		t.Errorf("the ports must stay the same: %s %s, was %s %s", after.ProxyAddr(), after.AdminAddr(), proxyAddr, adminAddr)
 	}
-	if got := r.call("other.lan"); got != "hello from b" {
-		t.Errorf("new route: %q", got)
+	for range 20 { // every new connection, from the moment Reload returns
+		if got := r.call("other.lan"); got != "hello from b" {
+			t.Fatalf("new route: %q", got)
+		}
 	}
 	if got := r.call("x.lan"); got != "hello from a" {
 		t.Errorf("catch-all: %q", got)
@@ -105,8 +111,16 @@ https: {listen: "127.0.0.1:0", redirect: false} # keep plain HTTP answering, for
 	if after.Backends[0] != before.Backends[0] || after.Backends[0].Stats.Snapshot().Requests != 2 {
 		t.Errorf("unchanged backend a should keep its stats, has %d requests", after.Backends[0].Stats.Snapshot().Requests)
 	}
-	if code, body, _ := get(t, "http://"+adminAddr+"/routes"); code != 200 || !strings.Contains(body, "other.lan") {
-		t.Errorf("the dashboard API should show the new route: %d %s", code, body)
+	req, _ := http.NewRequest("GET", "http://"+adminAddr+"/routes", nil)
+	req.Host = "localhost"
+	resp, err := r.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "other.lan") {
+		t.Errorf("the dashboard API should show the new route: %d %s", resp.StatusCode, body)
 	}
 
 	// A broken config is refused: the running one stays.
@@ -162,7 +176,7 @@ func TestReloadTriggers(t *testing.T) {
 	cancel() // only the API from here
 	req, _ := http.NewRequest("POST", "http://"+r.runner.App().AdminAddr()+"/reload", nil)
 	req.Host = "localhost"
-	resp, err := client.Do(req)
+	resp, err := r.http.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
