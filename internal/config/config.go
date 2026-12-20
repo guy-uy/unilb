@@ -178,7 +178,8 @@ type Route struct {
 	// Empty = any name.
 	Host HostList `yaml:"host"`
 	// Path is a prefix, like /api: it matches /api and /api/..., not /apix.
-	// Empty = every path.
+	// Case is ignored (/API matches too), so a password on a path holds on
+	// servers that ignore case. Empty = every path.
 	Path string `yaml:"path"`
 	// StripPrefix removes Path before forwarding: /api/users -> /users.
 	// For apps that don't know they live under a prefix.

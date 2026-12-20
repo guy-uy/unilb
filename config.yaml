@@ -45,7 +45,7 @@ backends:
 #     backends:
 #       - url: http://192.168.1.30:3000
 #   - host: nas.home.lan
-#     path: /files                 # /files and /files/..., never /filesx
+#     path: /files                 # /files and /files/..., never /filesx (any case)
 #     strip_prefix: true           # the app receives /report.pdf, not /files/report.pdf
 #     health_path: /status         # this app's health page (default: health_check.path)
 #     algorithm: least_connections # default: the algorithm above

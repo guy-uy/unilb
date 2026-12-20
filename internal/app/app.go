@@ -49,9 +49,15 @@ type App struct {
 
 	// Saved settings (state.go).
 	fileWeight map[string]int // each backend's weight in the config file
-	statePath  string         // "" = don't save
-	saved      state.State
-	stateMu    sync.Mutex
+
+	// On a reload, backends shared with the running App must not change
+	// until the new App has started: if it fails, the running one stays as
+	// it was. Changes to them wait here (see change and commit).
+	shared    map[*balancer.Backend]bool
+	deferred  []func()
+	statePath string // "" = don't save
+	saved     state.State
+	stateMu   sync.Mutex
 
 	proxyLn, adminLn, httpsLn net.Listener
 	ports                     map[string]*sharedListener // "proxy", "admin", "https"
@@ -101,8 +107,12 @@ func build(cfg *config.Config, version string, prev *App) (*App, error) {
 			}
 			if same := prev.sameBackend(b); same != nil {
 				b = same
-				b.SetWeight(bc.WeightOrDefault()) // restoreState puts back a saved weight
-				b.SetLocked(false)
+				if a.shared == nil {
+					a.shared = map[*balancer.Backend]bool{}
+				}
+				a.shared[b] = true
+				w := bc.WeightOrDefault()
+				a.change(b, func() { b.SetWeight(w); b.SetLocked(false) }) // restoreState may put back saved values
 			}
 			a.fileWeight[b.Name] = bc.WeightOrDefault()
 			rt.Backends = append(rt.Backends, b)
@@ -309,6 +319,24 @@ func (a *App) Shutdown(ctx context.Context) error {
 		s.Close()
 	}
 	return err
+}
+
+// change applies f to b now, or, if b is shared with the running App,
+// once this App has started (commit).
+func (a *App) change(b *balancer.Backend, f func()) {
+	if a.shared[b] {
+		a.deferred = append(a.deferred, f)
+		return
+	}
+	f()
+}
+
+// commit applies the changes that waited for this App to start.
+func (a *App) commit() {
+	for _, f := range a.deferred {
+		f()
+	}
+	a.deferred = nil
 }
 
 // sameBackend returns prev's backend that b replaces unchanged, or nil.

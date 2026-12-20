@@ -59,9 +59,11 @@ func TestRouteMatching(t *testing.T) {
 		{"home.lan", "/", "default /"},                         // *.home.lan doesn't match home.lan itself
 		{"photos.home.lan", "/api/users", "photos-api /api/users"},
 		{"photos.home.lan", "/api", "photos-api /api"},
-		{"photos.home.lan", "/apix", "photos /apix"},                 // a prefix is whole segments
-		{"photos.home.lan", "//api/users", "photos-api //api/users"}, // doubled slashes can't dodge a route
-		{"photos.home.lan", "/api/v2/x", "photos-api /api/v2/x"},     // an exact host beats a longer path on any host
+		{"photos.home.lan", "/apix", "photos /apix"},                   // a prefix is whole segments
+		{"photos.home.lan", "//api/users", "photos-api //api/users"},   // doubled slashes can't dodge a route
+		{"photos.home.lan", "/api/v2/x", "photos-api /api/v2/x"},       // an exact host beats a longer path on any host
+		{"photos.home.lan", "/API/users", "photos-api /API/users"},     // case-insensitive servers read it as /api
+		{"photos.home.lan", "/api;x/users", "photos-api /api;x/users"}, // Java servers read it as /api/users
 		{"other.example", "/api/v2/x", "any-v2 /api/v2/x"},
 		{"other.example", "/", "default /"},
 		{"10.0.0.5", "/", "default /"},
@@ -86,6 +88,7 @@ func TestStripPrefix(t *testing.T) {
 		"/api/":                "api /",
 		"/api/users?x=1":       "api /users",
 		"/api/files/a%2Fb.txt": "api /files/a%2Fb.txt", // encoded slashes survive
+		"/API/users":           "api /users",           // matched whatever the case, so stripped too
 	} {
 		if code, body := ask(h, "GET", "x", path); code != 200 || body != want {
 			t.Errorf("%s: %d %q, want %q", path, code, body, want)

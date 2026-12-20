@@ -171,3 +171,20 @@ func TestReloadTriggers(t *testing.T) {
 		t.Errorf("POST /reload: %d, then %q", resp.StatusCode, r.call("x"))
 	}
 }
+
+// A reload that fails late (here: a certificate file that doesn't exist)
+// leaves the running config exactly as it was, weights and locks included.
+func TestFailedReloadChangesNothing(t *testing.T) {
+	a := newBackend(t, "a")
+	r := newReloadRig(t, "backends: [{name: a, url: "+a.srv.URL+", weight: 3}]\n")
+	b := r.runner.App().Backends[0]
+	b.SetLocked(true)
+	r.write(fmt.Sprintf("backends: [{name: a, url: %s, weight: 1}]\nhttps: {listen: \"127.0.0.1:0\", cert_file: %q, key_file: %q}\n",
+		a.srv.URL, filepath.Join(r.data, "missing.crt"), filepath.Join(r.data, "missing.key")))
+	if err := r.runner.Reload(); err == nil {
+		t.Fatal("a missing certificate should refuse the reload")
+	}
+	if b.Weight() != 3 || !b.Locked() {
+		t.Errorf("after a refused reload: weight %d, locked %v; want 3 and locked, as before", b.Weight(), b.Locked())
+	}
+}

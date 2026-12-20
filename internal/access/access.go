@@ -22,6 +22,7 @@ import (
 	"maps"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,10 +276,14 @@ const (
 // guesses wrong on one app is slowed down on all of them.
 type Gate struct {
 	mu       sync.Mutex
-	failures map[netip.Addr]*strikes
-	known    map[[32]byte]time.Time // correct logins, as a keyed hash
-	secret   []byte                 // the key, random per run
+	failures map[netip.Addr]*strikes // by limitKey
+	known    map[[32]byte]time.Time  // correct logins, as a keyed hash
+	secret   []byte                  // the key, random per run
 	now      func() time.Time
+
+	// slow limits how many password checks run at once: each one takes
+	// 0.1 s of CPU, and guesses from many addresses must not take all of it.
+	slow chan struct{}
 }
 
 type strikes struct {
@@ -295,7 +300,20 @@ func NewGate() *Gate {
 		known:    map[[32]byte]time.Time{},
 		secret:   secret,
 		now:      time.Now,
+		slow:     make(chan struct{}, max(1, runtime.NumCPU()/2)),
 	}
+}
+
+// limitKey is what wrong guesses are counted by: the address, or for IPv6
+// its /64 network. One home or server gets a whole /64 and could otherwise
+// use a fresh address for every guess.
+func limitKey(ip netip.Addr) netip.Addr {
+	if ip.Is6() {
+		if p, err := ip.Prefix(64); err == nil {
+			return p.Addr()
+		}
+	}
+	return ip
 }
 
 // ClientIP is the address of whoever opened the connection. Headers like
@@ -322,18 +340,21 @@ func (g *Gate) Check(w http.ResponseWriter, r *http.Request, p *Policy) (string,
 	if !p.HasPassword() {
 		return "", true
 	}
-	if wait := g.blocked(ip); wait > 0 {
+	key := limitKey(ip)
+	if wait := g.blocked(key); wait > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		http.Error(w, "429 too many wrong passwords: try again in a minute", http.StatusTooManyRequests)
 		return "", false
 	}
 	user, password, ok := r.BasicAuth()
-	if ok && g.verify(p, user, password) {
+	if ok && g.verify(r, p, user, password) {
 		return user, true
 	}
-	if ok {
-		g.strike(ip)
-		slog.Warn("wrong user name or password", "client", ip.String(), "user", user, "app", p.realm)
+	if ok && r.Context().Err() == nil {
+		g.strike(key)
+		// Not the name itself: people type their password there by mistake.
+		_, known := p.users[user]
+		slog.Warn("wrong user name or password", "client", ip.String(), "known_user", known, "app", p.realm)
 	}
 	w.Header().Set("WWW-Authenticate", fmt.Sprintf("Basic realm=%q, charset=\"UTF-8\"", p.realm))
 	http.Error(w, "401 log in to use this app", http.StatusUnauthorized)
@@ -348,7 +369,7 @@ func describe(a *Allowlist) string {
 }
 
 // verify checks a user name and password, remembering correct answers.
-func (g *Gate) verify(p *Policy, user, password string) bool {
+func (g *Gate) verify(r *http.Request, p *Policy, user, password string) bool {
 	mac := hmac.New(sha256.New, g.secret)
 	fmt.Fprintf(mac, "%s\x00%s\x00%s\x00%x", p.realm, user, password, p.users[user].key)
 	var id [32]byte
@@ -362,6 +383,12 @@ func (g *Gate) verify(p *Policy, user, password string) bool {
 		return true
 	}
 
+	select { // wait for a free slot for the slow check
+	case g.slow <- struct{}{}:
+		defer func() { <-g.slow }()
+	case <-r.Context().Done():
+		return false // the visitor left
+	}
 	h, known := p.users[user]
 	if !known {
 		p.dummy.matches(password) // take as long as a real check: don't reveal who exists
@@ -379,7 +406,7 @@ func (g *Gate) verify(p *Policy, user, password string) bool {
 	return true
 }
 
-// blocked returns how long ip must wait, or 0.
+// blocked returns how long key (see limitKey) must wait, or 0.
 func (g *Gate) blocked(ip netip.Addr) time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -398,19 +425,27 @@ func (g *Gate) blocked(ip netip.Addr) time.Duration {
 	return left
 }
 
-// strike records one wrong password from ip.
+// strike records one wrong password from key (see limitKey).
 func (g *Gate) strike(ip netip.Addr) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
-	if len(g.failures) >= maxRemembered {
+	if _, tracked := g.failures[ip]; !tracked && len(g.failures) >= maxRemembered {
+		// Full: forget expired entries, or else the one with the fewest
+		// strikes (the oldest of those). Never everything, and never the
+		// busiest guessers: flooding the memory from many addresses must not
+		// wipe out the strikes of the one guessing.
+		var victim netip.Addr
+		var least *strikes
 		for k, s := range g.failures {
 			if now.Sub(s.since) >= failureWindow {
 				delete(g.failures, k)
+			} else if least == nil || s.count < least.count || (s.count == least.count && s.since.Before(least.since)) {
+				victim, least = k, s
 			}
 		}
 		if len(g.failures) >= maxRemembered {
-			clear(g.failures)
+			delete(g.failures, victim)
 		}
 	}
 	s := g.failures[ip]

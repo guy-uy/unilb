@@ -25,7 +25,9 @@ The first release. Everything below is new.
 - Shares and the AI's comparisons are made within a route; the dashboard
   shows each backend's address and sizes ribbons by real traffic.
 - `GET /routes` in the admin API. Paths with `.` or `..` segments are
-  redirected or refused, so they can't slip past a route.
+  redirected or refused, so they can't slip past a route. Path prefixes
+  ignore case and also end at `;`, so a route's rules hold on servers
+  that read `/ADMIN` or `/admin;x` as `/admin`.
 
 ### Access control
 - `allow:` keeps an app to your network (`lan`), this machine, or listed
@@ -33,7 +35,8 @@ The first release. Everything below is new.
 - `users:` puts an app behind a login. Passwords are stored as PBKDF2-SHA256
   hashes (`unilb -hash-password`, input hidden), checked in constant time,
   and never forwarded to the app. Ten wrong guesses in a minute lock that
-  address out for the rest of the minute.
+  address (for IPv6, its /64 network) out for the rest of the minute, and
+  password checks share half the CPUs at most.
 - Rules at the top apply to every route without its own.
 
 ### HTTPS
@@ -71,7 +74,8 @@ The first release. Everything below is new.
   whichever server is current), so no connection is refused; the old one
   finishes its requests, and open WebSockets keep going. Unchanged
   backends keep their health, stats and AI scale. A config with a mistake
-  is refused and the running one stays.
+  is refused and the running one stays, unchanged. The AI's cooldowns,
+  snoozed suggestions and history carry over.
 
 ### Control plane
 - Advisors: built-in rules, or a local model through Ollama with a fallback

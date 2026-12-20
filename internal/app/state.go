@@ -27,11 +27,11 @@ func (a *App) restoreState(logIt bool) {
 	for _, b := range a.Backends {
 		e := st.Backends[b.Name]
 		if w, ok := e.Weight.Pick(a.fileWeight[b.Name]); ok {
-			b.SetWeight(w)
+			a.change(b, func() { b.SetWeight(w) })
 			restored = append(restored, fmt.Sprintf("%s weight %d", b.Name, w))
 		}
 		if locked, ok := e.Locked.Pick(false); ok && locked {
-			b.SetLocked(true)
+			a.change(b, func() { b.SetLocked(true) })
 			restored = append(restored, b.Name+" locked")
 		}
 	}

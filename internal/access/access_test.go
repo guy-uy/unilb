@@ -1,6 +1,7 @@
 package access
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -183,5 +184,47 @@ func TestPolicyValidation(t *testing.T) {
 	var nilPolicy *Policy
 	if nilPolicy.HasPassword() || nilPolicy.AllowString() != "any" || nilPolicy.Users() != nil {
 		t.Error("a nil policy must read as: anyone, no password")
+	}
+}
+
+// IPv6 guesses count per /64: a guesser can't take a fresh address from
+// their network for every try.
+func TestIPv6GuessesCountPerNetwork(t *testing.T) {
+	g := NewGate()
+	p := policy(t)
+	for i := range maxFailures {
+		try(g, p, fmt.Sprintf("[2001:db8:1:2::%x]", i+1), "guy", "guess")
+	}
+	if w := try(g, p, "[2001:db8:1:2::ffff]", "guy", "s3cret"); w.Code != http.StatusTooManyRequests {
+		t.Errorf("another address in the same /64: %d, want 429", w.Code)
+	}
+	if w := try(g, p, "[2001:db8:1:3::1]", "guy", "s3cret"); w.Code != http.StatusOK {
+		t.Errorf("another /64: %d, want through", w.Code)
+	}
+}
+
+// When the memory of guessers is full, the oldest entries go: never the
+// strikes of whoever is guessing right now.
+func TestFullMemoryKeepsActiveStrikes(t *testing.T) {
+	g := NewGate()
+	now := time.Unix(1_700_000_000, 0)
+	g.now = func() time.Time { return now }
+	others := func(n, from int) {
+		for i := range n {
+			g.strike(netip.AddrFrom4([4]byte{10, byte((from + i) >> 16), byte((from + i) >> 8), byte(from + i)}))
+		}
+	}
+	guesser := netip.MustParseAddr("192.0.2.66")
+	for range maxFailures - 1 {
+		g.strike(guesser)
+	}
+	now = now.Add(time.Second)
+	others(maxRemembered+100, 0) // floods the memory with new addresses
+	g.strike(guesser)
+	if g.blocked(guesser) == 0 {
+		t.Error("the guesser's strikes were forgotten when the memory filled up")
+	}
+	if len(g.failures) > maxRemembered {
+		t.Errorf("memory holds %d entries, limit %d", len(g.failures), maxRemembered)
 	}
 }

@@ -74,8 +74,25 @@ func hostMatches(pattern, host string) (int, bool) {
 
 // pathMatches reports whether p is under prefix: /api matches /api and
 // /api/users, never /apix.
+//
+// It errs on the side of matching, because a route's password or allow
+// list must hold however the backend reads the path: case is ignored
+// (Windows and macOS servers serve /ADMIN as /admin), and ";" ends the
+// prefix too (Java servers read /admin;x/ as /admin/).
 func pathMatches(prefix, p string) bool {
-	return prefix == "" || p == prefix || strings.HasPrefix(p, prefix+"/")
+	if prefix == "" {
+		return true
+	}
+	rest, ok := cutPrefixFold(p, prefix)
+	return ok && (rest == "" || rest[0] == '/' || rest[0] == ';')
+}
+
+// cutPrefixFold is strings.CutPrefix, ignoring upper and lower case.
+func cutPrefixFold(s, prefix string) (string, bool) {
+	if len(s) < len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return s, false
+	}
+	return s[len(prefix):], true
 }
 
 // requestHost turns "Photos.Home.Lan.:8080" into "photos.home.lan".
@@ -129,7 +146,7 @@ func stripPrefix(u *url.URL, prefix string) {
 	if prefix == "" {
 		return
 	}
-	p := strings.TrimPrefix(mergeSlashes(u.Path), prefix)
+	p, _ := cutPrefixFold(mergeSlashes(u.Path), prefix)
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
@@ -137,7 +154,7 @@ func stripPrefix(u *url.URL, prefix string) {
 	// The encoded form, if the client sent one (like %2F in a file name):
 	// strip it the same way. If it no longer matches Path, Go ignores it
 	// and encodes Path itself, so this can't smuggle anything.
-	if raw, ok := strings.CutPrefix(u.RawPath, prefix); ok && (raw == "" || raw[0] == '/') {
+	if raw, ok := cutPrefixFold(u.RawPath, prefix); ok && (raw == "" || raw[0] == '/') {
 		u.RawPath = raw
 	} else {
 		u.RawPath = ""
