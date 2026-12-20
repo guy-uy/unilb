@@ -27,7 +27,9 @@ import (
 	"encoding/json"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -59,6 +61,10 @@ var uiFiles embed.FS
 type Options struct {
 	Version string // shown by /healthz
 	Token   string // "" = no authentication (only safe on localhost)
+
+	// AllowedHosts are extra names the dashboard may be reached by when
+	// there's no token (see checkHost).
+	AllowedHosts []string
 }
 
 // NewHandler returns the admin API as an http.Handler.
@@ -241,7 +247,66 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 	// malicious website you visit can't make YOUR browser click Approve or
 	// change weights here. Browsers label every request with where it comes
 	// from (Sec-Fetch-Site / Origin headers); changes from other sites are refused.
-	return securityHeaders(requireToken(opts.Token, http.NewCrossOriginProtection().Handler(mux)))
+	h := requireToken(opts.Token, http.NewCrossOriginProtection().Handler(mux))
+	if opts.Token == "" {
+		h = checkHost(opts.AllowedHosts, h)
+	}
+	return securityHeaders(h)
+}
+
+// checkHost blocks "DNS rebinding". Without a token, the only thing keeping
+// websites away from this API is that it listens on localhost. But a page on
+// evil.example can make its own name point to 127.0.0.1 a minute after you
+// open it; your browser then sends the page's requests here, and treats the
+// answers as evil.example's own, so the page can read them and change your
+// weights. Those requests carry "Host: evil.example", so: only answer to
+// names an outsider can't control.
+//
+// Allowed: IP addresses, localhost, names without a dot ("nas", the machine's
+// own name), names in home-network zones that no one can register on the
+// internet (.local .lan .home .home.arpa .internal), and allowedHosts.
+// With a token this isn't needed: the attacker's page never has the token.
+func checkHost(allowedHosts []string, next http.Handler) http.Handler {
+	allowed := map[string]bool{}
+	for _, h := range allowedHosts {
+		allowed[normalizeHost(h)] = true
+	}
+	if name, err := os.Hostname(); err == nil {
+		allowed[normalizeHost(name)] = true
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := normalizeHost(r.Host)
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || allowed[host] || isPrivateName(host) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		writeError(w, http.StatusForbidden, "the admin API was reached by an unknown name ("+host+
+			"): add it to admin.allowed_hosts, or set a token ("+tokenEnv+")")
+	})
+}
+
+// tokenEnv is config.TokenEnv (not imported, to keep this package independent).
+const tokenEnv = "UNILB_ADMIN_TOKEN"
+
+// normalizeHost turns "NAS.Local.:9090" or "[::1]:9090" into "nas.local" / "::1".
+func normalizeHost(h string) string {
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	return strings.TrimSuffix(strings.ToLower(strings.Trim(h, "[]")), ".")
+}
+
+// isPrivateName reports whether no outsider can make this name point here.
+func isPrivateName(host string) bool {
+	if net.ParseIP(host) != nil || !strings.Contains(host, ".") {
+		return true // an IP address, or a single word like "localhost" or "nas"
+	}
+	for _, zone := range []string{".localhost", ".local", ".lan", ".home", ".home.arpa", ".internal"} {
+		if strings.HasSuffix(host, zone) {
+			return true
+		}
+	}
+	return false
 }
 
 // publicPaths never need the token: the dashboard's own files (so the login

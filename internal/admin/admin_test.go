@@ -72,7 +72,9 @@ func TestApproveUnknownSuggestion(t *testing.T) {
 
 func do(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Host = "localhost:9090" // how the dashboard is normally opened
+	h.ServeHTTP(rec, req)
 	return rec
 }
 
@@ -167,6 +169,7 @@ func TestDashboardServed(t *testing.T) {
 func TestCrossSiteRequestBlocked(t *testing.T) {
 	_, h, ctrl := setupWithControl()
 	req := httptest.NewRequest("PUT", "/control/mode", strings.NewReader(`{"mode": "auto"}`))
+	req.Host = "localhost:9090"
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.Header.Set("Origin", "https://evil.example")
 	rec := httptest.NewRecorder()
@@ -229,5 +232,56 @@ func TestToken(t *testing.T) {
 	}
 	if code := call("PUT", "/healthz", ""); code == 200 {
 		t.Error("public paths are public for reading only")
+	}
+}
+
+// DNS rebinding: without a token, only names no outsider controls may reach
+// the API. A page on evil.example that pointed its name at 127.0.0.1 used to
+// be able to read the stats and set weights to 0.
+func TestDNSRebindingBlocked(t *testing.T) {
+	u, _ := url.Parse("http://localhost:9001")
+	backends := []*balancer.Backend{balancer.NewBackend("server-1", u, 1)}
+	ctrl := control.New(backends, control.Rules{}, control.Settings{Mode: control.ModeSuggest, Interval: time.Second, MinScale: 10})
+	call := func(h http.Handler, method, path, host, auth string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(`{"weight": 0}`))
+		req.Host = host
+		req.Header.Set("Sec-Fetch-Site", "same-origin") // what the rebound page's requests look like
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	open := NewHandler(backends, ctrl, Options{AllowedHosts: []string{"UniLB.Example.com"}})
+	for _, host := range []string{"evil.example:9090", "localhost.evil.example", "nas.local.evil.example"} {
+		if code := call(open, "GET", "/backends", host, ""); code != http.StatusForbidden {
+			t.Errorf("GET /backends as %s: %d, want 403", host, code)
+		}
+		if code := call(open, "PUT", "/backends/server-1/weight", host, ""); code != http.StatusForbidden {
+			t.Errorf("PUT weight as %s: %d, want 403", host, code)
+		}
+		if code := call(open, "GET", "/healthz", host, ""); code != 200 {
+			t.Errorf("/healthz as %s: %d; health checks may use any name", host, code)
+		}
+	}
+	if backends[0].Weight() != 1 {
+		t.Fatal("a blocked request changed the weight")
+	}
+	for _, host := range []string{"localhost:9090", "127.0.0.1:9090", "[::1]:9090", "10.0.0.5:9090",
+		"nas", "nas.local", "pi.lan", "box.home.arpa", "app.internal", "x.localhost", "unilb.example.com:9090"} {
+		if code := call(open, "GET", "/backends", host, ""); code != 200 {
+			t.Errorf("GET /backends as %s: %d, want 200", host, code)
+		}
+	}
+
+	// With a token there's nothing to steal: any name works, the token decides.
+	locked := NewHandler(backends, ctrl, Options{Token: "correct-horse-battery-staple"})
+	if code := call(locked, "GET", "/backends", "unilb.example.org", "correct-horse-battery-staple"); code != 200 {
+		t.Errorf("token + any name: %d, want 200", code)
+	}
+	if code := call(locked, "GET", "/backends", "evil.example", ""); code != 401 {
+		t.Errorf("no token: %d, want 401", code)
 	}
 }

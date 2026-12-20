@@ -83,6 +83,14 @@ type Admin struct {
 	// Insecure allows an admin API reachable from other machines WITHOUT a
 	// token. Only for trusted, isolated networks; the default refuses.
 	Insecure bool `yaml:"insecure"`
+
+	// AllowedHosts are extra names the dashboard may be opened by when it has
+	// no token, e.g. "unilb.example.com". Without a token, a page on another
+	// site could otherwise reach it by pointing its own name at this machine
+	// ("DNS rebinding"). Always allowed: IP addresses, localhost, the
+	// machine's own name, and home-network names (*.local, *.lan, *.home,
+	// *.home.arpa, *.internal), which no outsider can register.
+	AllowedHosts []string `yaml:"allowed_hosts"`
 }
 
 // Environment variables that override the file. Containers and CD pipelines

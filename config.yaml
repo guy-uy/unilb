@@ -92,6 +92,10 @@ admin:
   # environment (never in this file): UNILB_ADMIN_TOKEN=<openssl rand -hex 24>.
   # Without a token the load balancer refuses to start, unless you add
   # "insecure: true" for a network you fully trust.
+  # Without a token, the dashboard only answers to names no website can take
+  # over: IP addresses, localhost, this machine's name and home-network names
+  # (*.local, *.lan, *.home, *.home.arpa, *.internal). Add any other name here:
+  # allowed_hosts: ["unilb.example.com"]
 
 log:
   format: text # "json" for log collectors (Docker, Loki, CloudWatch...)

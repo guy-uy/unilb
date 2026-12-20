@@ -91,7 +91,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 	})
 
 	a.admin = &http.Server{
-		Handler:           admin.NewHandler(a.Backends, a.Control, admin.Options{Version: version, Token: cfg.Admin.Token}),
+		Handler: admin.NewHandler(a.Backends, a.Control, admin.Options{
+			Version: version, Token: cfg.Admin.Token, AllowedHosts: cfg.Admin.AllowedHosts,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
