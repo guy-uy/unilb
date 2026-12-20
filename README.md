@@ -164,9 +164,26 @@ waits a minute. Rules at the top apply to every route without its own;
 `allow: [any]` and `users: {}` make one route public again.
 
 Browsers send the password with every request, so on plain HTTP anyone on
-your network could read it. Use it over HTTPS, or for apps only you reach.
+your network could read it: use it with HTTPS (next section).
 If UniLB runs in Docker Desktop, every visitor looks like the same internal
 address, so `lan` can't tell them apart: use a password there.
+
+### HTTPS at home
+
+```sh
+unilb -https -route photos.home.lan=192.168.1.20:2283
+```
+
+UniLB becomes a small certificate authority for your home: it signs a
+certificate for each app name, and sends `http://` visitors to `https://`
+(port 8443; `-https=:443` for addresses without a port). Then, once per
+device, open `http://<UniLB machine>:8080/unilb-ca` and follow the steps
+for that device to trust it. The banner prints the address and a
+fingerprint to compare. After that: padlock, HTTP/2, no warnings.
+
+Have a real certificate, e.g. from Let's Encrypt? Use `cert_file:` and
+`key_file:` instead; renewed files are picked up without a restart. All
+details, including where the CA is kept: [docs/https.md](docs/https.md).
 
 ### Give machines different shares
 
@@ -237,7 +254,7 @@ How the AI was chosen and measured: [docs/ai-advisor.md](docs/ai-advisor.md).
 
 Settings come from three places. The first one wins:
 
-1. **Command line:** backends, `-route`, `-allow`, `-listen`, `-health`, `-access-log`.
+1. **Command line:** backends, `-route`, `-allow`, `-https`, `-listen`, `-health`, `-access-log`.
 2. **Environment:** `UNILB_BACKENDS`, `UNILB_ADMIN_TOKEN`, `UNILB_CONFIG`, `TZ`.
 3. **The config file:** `config.yaml`, or the path in `-config`.
 
@@ -252,6 +269,7 @@ Settings come from three places. The first one wins:
 | `unilb -health /healthz` | the page health checks ask for |
 | `unilb -allow lan` | only devices on your network may connect (or addresses/networks, comma-separated) |
 | `unilb -hash-password` | make a password hash for `users:` in the config |
+| `unilb -https` | serve HTTPS too, on `:8443` (`-https=:443` to pick), with certificates from UniLB's local CA |
 | `unilb -access-log` | log every request |
 | `unilb -version` | print the version |
 
@@ -332,8 +350,9 @@ token, send `Authorization: Bearer <token>`.
 
 - **The dashboard** listens on this machine only, refuses to start exposed
   without a token, and rejects cross-site requests and DNS rebinding.
-- **Your apps** can be limited to your home network and put behind a
-  password, stored only as a slow hash, with wrong guesses slowed down.
+- **Your apps** can be limited to your home network, put behind a password
+  (stored only as a slow hash, wrong guesses slowed down), and served over
+  HTTPS with TLS 1.2 or newer, with certificates from your own local CA.
 - **The proxy** cuts off frozen backends and stalling clients, can cap upload
   sizes, never blames a backend for a client's broken request, and replaces
   spoofed client-IP headers.
@@ -385,6 +404,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change, and
 - [x] Hardening: timeouts, upload limits, DNS-rebinding protection, access log
 - [x] Routing by domain and path: one address per app
 - [x] Access control: LAN-only apps, password protection
-- [ ] HTTPS with a local certificate authority
+- [x] HTTPS with a local certificate authority
 - [ ] Saved settings, config reload, Prometheus metrics
 - [ ] Docker auto-discovery

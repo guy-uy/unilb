@@ -36,6 +36,20 @@ The first release. Everything below is new.
   address out for the rest of the minute.
 - Rules at the top apply to every route without its own.
 
+### HTTPS
+- `-https` (or `https.listen`) serves every app over HTTPS with HTTP/2 and
+  TLS 1.2 or newer. Plain HTTP visitors get a 307 to HTTPS.
+- Local CA: UniLB makes its own certificate authority (ECDSA P-256, kept
+  in `data_dir` with the key readable by its owner only) and signs a
+  month-long certificate per app name on first use, renewing it itself.
+  It signs only the routes' names, `https.hosts`, localhost, IP addresses,
+  and home names when there is a catch-all.
+- `http://<host>:8080/unilb-ca` shows the certificate, its fingerprint and
+  install steps for each kind of device.
+- Your own certificate: `cert_file`/`key_file`, reloaded when they change.
+- `data_dir` / `UNILB_DATA_DIR`; the image and systemd unit use
+  `/var/lib/unilb`. A startup warning when passwords would cross plain HTTP.
+
 ### Control plane
 - Advisors: built-in rules, or a local model through Ollama with a fallback
   to the rules.

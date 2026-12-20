@@ -34,6 +34,10 @@ algorithm: round_robin
 %s# users:
 #   yourname: pbkdf2-sha256$600000$...
 
+# HTTPS for every app, with certificates from UniLB's own little authority.
+# Then open http://<this machine>:8080/unilb-ca on each device once, to
+# trust it. Your own certificate files work too (see docs/https.md).
+%s
 # UniLB asks each backend for this page every few seconds. 2xx or 3xx = up.
 health_check:
   path: /
@@ -70,7 +74,8 @@ const exampleRoutes = `# routes:
 
 // Starter returns a ready-to-edit config file for these backends, routes
 // and allow list.
-func Starter(backends []Backend, routes []Route, allow []string) []byte {
+func Starter(o Overrides) []byte {
+	backends, routes, allow := o.Backends, o.Routes, o.Allow
 	if len(backends) == 0 && len(routes) == 0 {
 		backends = exampleBackends
 	}
@@ -109,7 +114,11 @@ func Starter(backends []Backend, routes []Route, allow []string) []byte {
 	if len(allow) > 0 {
 		allowBlock = toYAML(map[string]any{"allow": yamlFlow(allow)})
 	}
-	return fmt.Appendf(nil, starterTemplate, backendBlock, routeBlock, allowBlock)
+	httpsBlock := "# https:\n#   listen: \":8443\"\n"
+	if o.HTTPS != "" {
+		httpsBlock = toYAML(map[string]any{"https": map[string]string{"listen": o.HTTPS}})
+	}
+	return fmt.Appendf(nil, starterTemplate, backendBlock, routeBlock, allowBlock, httpsBlock)
 }
 
 // yamlFlow writes a list on one line: [lan, 10.0.0.0/8].
@@ -142,7 +151,7 @@ func hostOf(raw string) string {
 }
 
 // WriteStarter writes Starter(backends) to path, but never over an existing file.
-func WriteStarter(path string, backends []Backend, routes []Route, allow []string) error {
+func WriteStarter(path string, o Overrides) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("%s already exists: not overwriting it (delete it, or use -config to pick another name)", path)
@@ -150,7 +159,7 @@ func WriteStarter(path string, backends []Backend, routes []Route, allow []strin
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(Starter(backends, routes, allow)); err != nil {
+	if _, err := f.Write(Starter(o)); err != nil {
 		f.Close()
 		return err
 	}

@@ -69,6 +69,22 @@ backends:
 #     allow: [any]      # public, even if the top says lan
 #     users: {}         # no password, even if the top has users
 
+# HTTPS (optional): serve every app over https:// too. Without cert_file,
+# UniLB is its own small certificate authority ("local CA"): open
+# http://<this machine>:8080/unilb-ca on each device once to trust it.
+# See docs/https.md.
+#
+# https:
+#   listen: ":8443"              # turns HTTPS on (":443" = no port in addresses)
+#   redirect: true               # send http:// visitors to https://
+#   hosts: [myhome.example.com]  # more names the local CA may sign
+#   cert_file: /path/fullchain.pem   # or: your own certificate, reloaded
+#   key_file:  /path/privkey.pem     #     when the files change
+#
+# Where UniLB keeps files it makes (the local CA). Default: UNILB_DATA_DIR,
+# else "unilb" in your user config folder.
+# data_dir: /var/lib/unilb
+
 health_check:
   path: /health            # URL the LB calls on each backend
   interval: 2s             # how often to check

@@ -112,6 +112,21 @@ func (a *Allowlist) String() string {
 	return strings.Join(a.text, ", ")
 }
 
+// PrivateName reports whether host is a name no outsider can make point
+// here: an IP address, a single word like "nas", or a name in a zone that
+// only exists inside home networks (.lan, .home.arpa, .local, ...).
+func PrivateName(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil || !strings.Contains(host, ".") {
+		return true
+	}
+	for _, zone := range []string{".localhost", ".local", ".lan", ".home", ".home.arpa", ".internal"} {
+		if strings.HasSuffix(host, zone) {
+			return true
+		}
+	}
+	return false
+}
+
 // ---------- passwords ----------
 
 const (

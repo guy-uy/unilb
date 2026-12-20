@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"crypto/tls"
+	"crypto/x509"
 	"github.com/guy-uy/unilb/internal/config"
 )
 
@@ -644,5 +646,85 @@ func TestRoutesEndToEnd(t *testing.T) {
 	code, body, _ := get(t, "http://"+lb.AdminAddr()+"/routes")
 	if code != 200 || !strings.Contains(body, `"*.nas.lan"`) || !strings.Contains(body, `"strip_prefix": true`) {
 		t.Errorf("GET /routes: %d %s", code, body)
+	}
+}
+
+// ---------- HTTPS ----------
+
+// HTTPS with the local CA: a device that trusts the CA gets a valid
+// certificate for each app's name, over HTTP/2; plain HTTP visitors are
+// sent to HTTPS, except for the CA download itself.
+func TestHTTPSEndToEnd(t *testing.T) {
+	var sawProto atomic.Value
+	photos := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawProto.Store(r.Header.Get("X-Forwarded-Proto"))
+		io.WriteString(w, "photos")
+	}))
+	defer photos.Close()
+	routes := fmt.Sprintf(`
+routes:
+  - host: photos.home.lan
+    backends: [{name: photos, url: %s}]
+`, photos.URL)
+	https := fmt.Sprintf("data_dir: %q\nhttps:\n  listen: \"127.0.0.1:0\"\n", t.TempDir())
+	lb := startLB(t, lbOptions{extra: https + routes}, newBackend(t, "other"))
+	if lb.CA == nil || lb.HTTPSAddr() == "" {
+		t.Fatal("HTTPS with the local CA should be on")
+	}
+
+	// A device that installed the CA.
+	pool := x509.NewCertPool()
+	pool.AddCert(lb.CA.Cert)
+	device := &http.Client{Transport: &http.Transport{
+		TLSClientConfig:   &tls.Config{RootCAs: pool},
+		ForceAttemptHTTP2: true,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, lb.HTTPSAddr()) // as if DNS pointed here
+		},
+	}}
+	resp, err := device.Get("https://photos.home.lan/albums")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "photos" || resp.ProtoMajor != 2 || sawProto.Load() != "https" {
+		t.Errorf("https://photos.home.lan: %q over %s, app saw X-Forwarded-Proto %v", body, resp.Proto, sawProto.Load())
+	}
+	if resp, err := device.Get("https://bank.example/"); err == nil {
+		resp.Body.Close()
+		t.Error("the CA signed a public name nobody listed")
+	}
+	_, port, _ := net.SplitHostPort(lb.HTTPSAddr())
+	if resp, err := (&http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}).Get("https://127.0.0.1:" + port + "/"); err != nil {
+		t.Errorf("by IP address: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+
+	// Plain HTTP: sent on to HTTPS, with the same path and query.
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest("POST", "http://"+lb.ProxyAddr()+"/albums?sort=new", nil)
+	req.Host = "photos.home.lan"
+	resp, err = noFollow.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if want := "https://photos.home.lan:" + port + "/albums?sort=new"; resp.StatusCode != http.StatusTemporaryRedirect || resp.Header.Get("Location") != want {
+		t.Errorf("plain HTTP: %d to %q, want 307 to %q", resp.StatusCode, resp.Header.Get("Location"), want)
+	}
+	code, crt, _ := get(t, "http://"+lb.ProxyAddr()+"/unilb-ca.crt")
+	if code != 200 || crt != string(lb.CA.CertPEM()) {
+		t.Errorf("CA download over plain HTTP: %d", code)
+	}
+}
+
+// With redirect off, plain HTTP keeps serving the apps.
+func TestHTTPSWithoutRedirect(t *testing.T) {
+	extra := fmt.Sprintf("data_dir: %q\nhttps:\n  listen: \"127.0.0.1:0\"\n  redirect: false\n", t.TempDir())
+	lb := startLB(t, lbOptions{extra: extra}, newBackend(t, "web"))
+	if code, body, _ := get(t, "http://"+lb.ProxyAddr()+"/"); code != 200 || body != "hello from web" {
+		t.Errorf("plain HTTP with redirect off: %d %q", code, body)
 	}
 }

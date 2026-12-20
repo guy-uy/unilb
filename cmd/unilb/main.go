@@ -31,6 +31,7 @@ import (
 
 	"github.com/guy-uy/unilb/internal/access"
 	"github.com/guy-uy/unilb/internal/app"
+	"github.com/guy-uy/unilb/internal/certs"
 	"github.com/guy-uy/unilb/internal/config"
 	"github.com/guy-uy/unilb/internal/demo"
 )
@@ -59,6 +60,8 @@ func main() {
 		_, err := access.ParseAllow(allow)
 		return err
 	})
+	var httpsAddr string
+	flag.Var(httpsFlag{&httpsAddr}, "https", "serve HTTPS too, with certificates from UniLB's local CA (-https=:443 picks the port; default :8443)")
 	hashPw := flag.Bool("hash-password", false, "ask for a password and print the hash to put under users: in the config file")
 	initMode := flag.Bool("init", false, "write a starter config file (with the backends given, if any) and exit")
 	demoMode := flag.Bool("demo", false, "run three built-in demo backends and send them some traffic")
@@ -84,12 +87,12 @@ func main() {
 		}
 		return
 	}
-	o := config.Overrides{Listen: *listen, HealthPath: *healthPath, AccessLog: *accessLog, Routes: routes, Allow: allow}
+	o := config.Overrides{Listen: *listen, HealthPath: *healthPath, AccessLog: *accessLog, Routes: routes, Allow: allow, HTTPS: httpsAddr}
 	if args := flag.Args(); len(args) > 0 {
 		o.Backends = config.ParseBackends(strings.Join(args, ","))
 	}
 	if *initMode {
-		if err := config.WriteStarter(*configPath, o.Backends, o.Routes, o.Allow); err != nil {
+		if err := config.WriteStarter(*configPath, o); err != nil {
 			log.Fatal(err)
 		}
 		fmt.Printf("Wrote %s. Edit it, then start UniLB in this folder with:  unilb\n", *configPath)
@@ -142,6 +145,10 @@ func main() {
 	log.Printf("time zone: %s (%s), local time %s: policy hours use this clock",
 		cmp.Or(os.Getenv("TZ"), "system default"), zone, time.Now().Format("15:04"))
 
+	if *demoMode && cfg.HTTPS.Enabled() {
+		off := false
+		cfg.HTTPS.Redirect = &off // the demo's own traffic uses plain HTTP
+	}
 	lb, err := app.New(cfg, fullVersion())
 	if err != nil {
 		log.Fatal(err)
@@ -151,7 +158,7 @@ func main() {
 	}
 	proxyURL := displayURL(lb.ProxyAddr())
 	if cfg.Log.Format == "text" {
-		banner(cfg, proxyURL, displayURL(lb.AdminAddr()), *demoMode)
+		banner(cfg, lb, *demoMode)
 	}
 	if *demoMode {
 		go demo.Traffic(ctx, proxyURL, 12)
@@ -182,6 +189,7 @@ Usage:
   unilb -route HOST=BACKEND ...    one address per app (HOST/PATH=... or /PATH=... too)
   unilb -allow lan ...            only devices on your network may connect
   unilb -hash-password            make a password hash for users: in the config
+  unilb -https ...                HTTPS too, with certificates from UniLB's own CA
   unilb -demo                     try it with three built-in backends
   unilb -init [BACKEND...]        write a starter config.yaml to edit
   unilb                           start from config.yaml in this folder
@@ -197,7 +205,8 @@ Flags:
 
 // banner tells a human where everything is, in plain words. With JSON logs
 // (containers, log shippers) it's skipped: the startup log line says the same.
-func banner(cfg *config.Config, proxyURL, adminURL string, demoMode bool) {
+func banner(cfg *config.Config, lb *app.App, demoMode bool) {
+	proxyURL, adminURL := displayURL(lb.ProxyAddr()), displayURL(lb.AdminAddr())
 	lock := ""
 	if cfg.Admin.Token != "" {
 		lock = "  (token required)"
@@ -214,6 +223,20 @@ func banner(cfg *config.Config, proxyURL, adminURL string, demoMode bool) {
   Backends    %d, %s
   AI          %s
 `, fullVersion(), proxyURL, adminURL, lock, backendCount(cfg), strings.ReplaceAll(cfg.Algorithm, "_", " "), ai)
+	if addr := lb.HTTPSAddr(); addr != "" {
+		note := "your certificate"
+		if lb.CA != nil {
+			note = "local CA"
+		}
+		if cfg.HTTPS.Redirects() {
+			note += "; http:// visitors are sent here"
+		}
+		fmt.Fprintf(os.Stderr, "  HTTPS       %s  (%s)\n", strings.Replace(displayURL(addr), "http://", "https://", 1), note)
+	}
+	if lb.CA != nil {
+		fmt.Fprintf(os.Stderr, "  Trust it    on each device, open %s%s once\n", lanURL(lb.ProxyAddr()), certs.TrustPath)
+		fmt.Fprintf(os.Stderr, "              fingerprint starts %s\n", lb.CA.ShortFingerprint())
+	}
 	if len(cfg.Backends) > 0 {
 		if note := accessNote(cfg.Allow, cfg.Users); note != "" {
 			fmt.Fprintf(os.Stderr, "  Access      %s\n", strings.Trim(note, " ()"))
@@ -262,6 +285,57 @@ func backendCount(cfg *config.Config) int {
 		n += len(r.Backends)
 	}
 	return n
+}
+
+// lanURL is the plain-HTTP address other devices can use: the machine's
+// network address rather than localhost, when UniLB listens on the network.
+func lanURL(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return displayURL(addr)
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		if lan := lanIP(); lan != "" {
+			return "http://" + net.JoinHostPort(lan, port)
+		}
+	}
+	return displayURL(addr)
+}
+
+// lanIP is this machine's first private IPv4 address, like 192.168.1.10.
+func lanIP() string {
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+			return n.IP.String()
+		}
+	}
+	return ""
+}
+
+// httpsFlag is -https (on, port 8443) or -https=ADDRESS.
+type httpsFlag struct{ addr *string }
+
+func (f httpsFlag) IsBoolFlag() bool { return true }
+func (f httpsFlag) String() string {
+	if f.addr == nil {
+		return ""
+	}
+	return *f.addr
+}
+func (f httpsFlag) Set(s string) error {
+	switch s {
+	case "true":
+		*f.addr = ":8443"
+	case "false":
+		*f.addr = ""
+	default:
+		if _, _, err := net.SplitHostPort(s); err != nil {
+			return fmt.Errorf("want an address like :443 or :8443, got %q", s)
+		}
+		*f.addr = s
+	}
+	return nil
 }
 
 // displayURL turns a listen address into a link that works in a browser:

@@ -36,6 +36,8 @@ import (
 
 	"github.com/guy-uy/unilb/internal/balancer"
 	"github.com/guy-uy/unilb/internal/control"
+
+	"github.com/guy-uy/unilb/internal/access"
 )
 
 // BackendInfo is what the API shows for one backend.
@@ -322,17 +324,7 @@ func normalizeHost(h string) string {
 }
 
 // isPrivateName reports whether no outsider can make this name point here.
-func isPrivateName(host string) bool {
-	if net.ParseIP(host) != nil || !strings.Contains(host, ".") {
-		return true // an IP address, or a single word like "localhost" or "nas"
-	}
-	for _, zone := range []string{".localhost", ".local", ".lan", ".home", ".home.arpa", ".internal"} {
-		if strings.HasSuffix(host, zone) {
-			return true
-		}
-	}
-	return false
-}
+var isPrivateName = access.PrivateName
 
 // publicPaths never need the token: the dashboard's own files (so the login
 // screen can load) and the health checks (Docker and Kubernetes call them).

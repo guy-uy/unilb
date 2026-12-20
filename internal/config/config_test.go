@@ -212,7 +212,7 @@ func TestParseByteSize(t *testing.T) {
 // and never overwrite an existing file.
 func TestStarter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := WriteStarter(path, ParseBackends(`localhost:3000,api=10.0.0.6:8080,"odd: name"=10.0.0.7`), nil, nil); err != nil {
+	if err := WriteStarter(path, Overrides{Backends: ParseBackends(`localhost:3000,api=10.0.0.6:8080,"odd: name"=10.0.0.7`)}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(path)
@@ -226,13 +226,13 @@ func TestStarter(t *testing.T) {
 	if cfg.HealthCheck.Path != "/" || cfg.Control.Advisor != "rules" {
 		t.Errorf("health path %q, advisor %q", cfg.HealthCheck.Path, cfg.Control.Advisor)
 	}
-	if err := WriteStarter(path, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if err := WriteStarter(path, Overrides{}); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("overwrote an existing file: %v", err)
 	}
 
 	// No backends given: an example to edit, still a valid file.
 	path = filepath.Join(t.TempDir(), "config.yaml")
-	if err := WriteStarter(path, nil, nil, nil); err != nil {
+	if err := WriteStarter(path, Overrides{}); err != nil {
 		t.Fatal(err)
 	}
 	if cfg, err := Load(path); err != nil || cfg.Backends[0].URL != "http://localhost:3000" {
@@ -335,12 +335,12 @@ func TestParseRoute(t *testing.T) {
 func TestStarterWithRoutes(t *testing.T) {
 	r, _ := ParseRoute("photos.lan=10.0.0.5:2283")
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := WriteStarter(path, nil, []Route{r}, []string{"lan", "100.64.0.0/10"}); err != nil {
+	if err := WriteStarter(path, Overrides{Routes: []Route{r}, Allow: []string{"lan", "100.64.0.0/10"}, HTTPS: ":8443"}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(path)
 	if err != nil || len(cfg.Backends) != 0 || cfg.Routes[0].Host[0] != "photos.lan" || cfg.Routes[0].Backends[0].URL != "http://10.0.0.5:2283" ||
-		len(cfg.Allow) != 2 || cfg.Routes[0].Allow[1] != "100.64.0.0/10" {
+		len(cfg.Allow) != 2 || cfg.Routes[0].Allow[1] != "100.64.0.0/10" || cfg.HTTPS.Listen != ":8443" {
 		t.Errorf("starter with routes: %v %+v", err, cfg)
 	}
 }
@@ -393,5 +393,38 @@ routes:
 	cfg, err = LoadWith(write(t, minimal+"allow: [10.0.0.0/8]\n"), Overrides{Allow: []string{"localhost"}})
 	if err != nil || len(cfg.Allow) != 1 || cfg.Allow[0] != "localhost" {
 		t.Errorf("-allow: %v %v", err, cfg.Allow)
+	}
+}
+
+func TestHTTPSConfig(t *testing.T) {
+	cfg, err := Load(write(t, minimal+"https: {listen: \":8443\", hosts: [NAS.Lan.]}\n"))
+	if err != nil || !cfg.HTTPS.Enabled() || !cfg.HTTPS.Redirects() || cfg.HTTPS.Hosts[0] != "nas.lan" || cfg.DataDir == "" {
+		t.Errorf("https on: %v %+v data_dir=%q", err, cfg.HTTPS, cfg.DataDir)
+	}
+	cfg, _ = Load(write(t, minimal+"https: {cert_file: a.pem, key_file: b.pem}\n"))
+	if cfg.HTTPS.Listen != ":8443" {
+		t.Errorf("certificate files without listen should turn HTTPS on at :8443, got %q", cfg.HTTPS.Listen)
+	}
+	cfg, _ = Load(write(t, minimal+"https: {listen: \":443\", redirect: false}\n"))
+	if cfg.HTTPS.Redirects() {
+		t.Error("redirect: false was ignored")
+	}
+
+	t.Setenv(DataDirEnv, "/srv/unilb")
+	cfg, err = LoadWith(write(t, minimal+"data_dir: /elsewhere\n"), Overrides{HTTPS: ":9443"})
+	if err != nil || cfg.DataDir != "/srv/unilb" || cfg.HTTPS.Listen != ":9443" {
+		t.Errorf("UNILB_DATA_DIR and -https: %v %q %q", err, cfg.DataDir, cfg.HTTPS.Listen)
+	}
+
+	for name, yaml := range map[string]string{
+		"hosts without listen": "https: {hosts: [a.lan]}\n",
+		"cert without key":     "https: {listen: \":8443\", cert_file: a.pem}\n",
+		"same port as http":    "listen: \":8443\"\nhttps: {listen: \":8443\"}\n",
+		"bad address":          "https: {listen: \"8443\"}\n",
+		"bad extra host":       "https: {listen: \":8443\", hosts: [\"https://a.lan\"]}\n",
+	} {
+		if _, err := Load(write(t, minimal+yaml)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

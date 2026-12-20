@@ -19,6 +19,7 @@ import (
 	"github.com/guy-uy/unilb/internal/access"
 	"github.com/guy-uy/unilb/internal/admin"
 	"github.com/guy-uy/unilb/internal/balancer"
+	"github.com/guy-uy/unilb/internal/certs"
 	"github.com/guy-uy/unilb/internal/config"
 	"github.com/guy-uy/unilb/internal/control"
 	"github.com/guy-uy/unilb/internal/health"
@@ -37,17 +38,21 @@ type App struct {
 	advisor control.Advisor
 	model   *control.Ollama // nil when the advisor is the rules
 	proxy   *http.Server
+	https   *http.Server // nil when HTTPS is off
 	admin   *http.Server
 
-	proxyLn, adminLn net.Listener
-	cancel           context.CancelFunc
-	errs             chan error     // a server that stopped unexpectedly
-	wg               sync.WaitGroup // background goroutines
+	// CA is UniLB's local certificate authority, when HTTPS uses it.
+	CA *certs.Authority
+
+	proxyLn, adminLn, httpsLn net.Listener
+	cancel                    context.CancelFunc
+	errs                      chan error     // a server that stopped unexpectedly
+	wg                        sync.WaitGroup // background goroutines
 }
 
 // New builds everything but starts nothing.
 func New(cfg *config.Config, version string) (*App, error) {
-	a := &App{cfg: cfg, version: version, errs: make(chan error, 2)}
+	a := &App{cfg: cfg, version: version, errs: make(chan error, 3)}
 
 	// The top-level backends are the catch-all route; each configured route
 	// is a group of its own, with its own balancer.
@@ -103,6 +108,13 @@ func New(cfg *config.Config, version string) (*App, error) {
 		IdleTimeout: 2 * time.Minute,
 	}
 
+	if cfg.HTTPS.Enabled() {
+		if err := a.setupHTTPS(a.proxy.Handler); err != nil {
+			return nil, err
+		}
+	}
+	warnPlainPasswords(cfg)
+
 	mode, err := control.ParseMode(cfg.Control.Mode)
 	if err != nil {
 		return nil, err
@@ -140,6 +152,13 @@ func (a *App) Start(ctx context.Context) error {
 		a.proxyLn.Close()
 		return fmt.Errorf("admin port: %w", err)
 	}
+	if a.https != nil {
+		if a.httpsLn, err = net.Listen("tcp", a.cfg.HTTPS.Listen); err != nil {
+			a.proxyLn.Close()
+			a.adminLn.Close()
+			return fmt.Errorf("https port: %w", err)
+		}
+	}
 
 	ctx, a.cancel = context.WithCancel(ctx)
 	if a.model != nil {
@@ -158,6 +177,14 @@ func (a *App) Start(ctx context.Context) error {
 	a.goRun(func() { a.Control.Run(ctx) })
 	a.serve("load balancer", a.proxy, a.proxyLn)
 	a.serve("admin API", a.admin, a.adminLn)
+	if a.https != nil {
+		a.goRun(func() {
+			// ServeTLS (not Serve) also turns on HTTP/2.
+			if err := a.https.ServeTLS(a.httpsLn, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				a.errs <- fmt.Errorf("https stopped: %w", err)
+			}
+		})
+	}
 
 	plural := "s"
 	if len(a.Backends) == 1 {
@@ -165,6 +192,9 @@ func (a *App) Start(ctx context.Context) error {
 	}
 	log.Printf("unilb %s: load balancer on %s with %d backend%s (%s), admin on %s",
 		a.version, a.proxyLn.Addr(), len(a.Backends), plural, a.cfg.Algorithm, a.adminLn.Addr())
+	if a.https != nil {
+		log.Printf("https on %s", a.httpsLn.Addr())
+	}
 	log.Printf("control plane: mode=%s advisor=%s every %s", a.cfg.Control.Mode, a.advisor.Name(), a.cfg.Control.Interval)
 	if !config.IsLoopback(a.cfg.Admin.Listen) && a.cfg.Admin.Token == "" {
 		log.Printf("WARNING: the admin API on %s has no token (admin.insecure is set)", a.cfg.Admin.Listen)
@@ -204,7 +234,7 @@ func (a *App) AdminAddr() string { return a.adminLn.Addr().String() }
 // Shutdown stops accepting new connections, lets requests in flight finish
 // (until ctx expires), then stops the background jobs.
 func (a *App) Shutdown(ctx context.Context) error {
-	err := errors.Join(a.proxy.Shutdown(ctx), a.admin.Shutdown(ctx))
+	err := errors.Join(a.proxy.Shutdown(ctx), a.shutdownHTTPS(ctx), a.admin.Shutdown(ctx))
 	a.cancel()
 	done := make(chan struct{})
 	go func() { a.wg.Wait(); close(done) }()

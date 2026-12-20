@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,10 +34,35 @@ type Config struct {
 
 	HealthCheck HealthCheck `yaml:"health_check"`
 	Proxy       Proxy       `yaml:"proxy"`
+	HTTPS       HTTPS       `yaml:"https"`
 	Admin       Admin       `yaml:"admin"`
 	Control     Control     `yaml:"control"`
 	Log         Log         `yaml:"log"`
+
+	// DataDir is where UniLB keeps files it makes, like the local CA.
+	// Default: UNILB_DATA_DIR, else "unilb" in your user config folder.
+	DataDir string `yaml:"data_dir"`
 }
+
+// HTTPS serves the apps over https:// as well.
+type HTTPS struct {
+	// Listen turns HTTPS on at this address, like ":8443" or ":443".
+	Listen string `yaml:"listen"`
+	// Redirect sends http:// visitors to https:// (default true).
+	Redirect *bool `yaml:"redirect"`
+	// CertFile and KeyFile are your own certificate (PEM files), read again
+	// when they change. Without them, UniLB's local CA signs certificates.
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+	// Hosts are more names the local CA may sign, besides the routes' hosts.
+	Hosts []string `yaml:"hosts"`
+}
+
+// Enabled reports whether HTTPS is on.
+func (h HTTPS) Enabled() bool { return h.Listen != "" }
+
+// Redirects reports whether http:// visitors are sent to https://.
+func (h HTTPS) Redirects() bool { return h.Enabled() && (h.Redirect == nil || *h.Redirect) }
 
 // Log controls how log lines look.
 type Log struct {
@@ -118,6 +144,9 @@ const (
 	// BackendsEnv replaces the backend list: comma-separated URLs, each
 	// optionally named, e.g. "web-1=http://10.0.0.5:80,http://10.0.0.6:80".
 	BackendsEnv = "UNILB_BACKENDS"
+
+	// DataDirEnv sets data_dir; containers and services point it at a volume.
+	DataDirEnv = "UNILB_DATA_DIR"
 )
 
 // Backend is one server behind the load balancer.
@@ -277,6 +306,7 @@ type HealthCheck struct {
 //	unilb -listen :80 ...                              (Listen)
 type Overrides struct {
 	Allow      []string // -allow lan
+	HTTPS      string   // -https: the HTTPS address
 	Backends   []Backend
 	Routes     []Route
 	Listen     string
@@ -321,6 +351,12 @@ func LoadWith(path string, o Overrides) (*Config, error) {
 	}
 	if len(o.Allow) > 0 {
 		cfg.Allow = o.Allow
+	}
+	if o.HTTPS != "" {
+		cfg.HTTPS.Listen = o.HTTPS
+	}
+	if d := os.Getenv(DataDirEnv); d != "" {
+		cfg.DataDir = d
 	}
 	if o.AccessLog {
 		cfg.Log.Access = true
@@ -367,6 +403,18 @@ func ParseBackends(list string) []Backend {
 func (c *Config) applyDefaults() {
 	if c.Listen == "" {
 		c.Listen = ":8080"
+	}
+	if c.HTTPS.Listen == "" && c.HTTPS.CertFile != "" {
+		c.HTTPS.Listen = ":8443" // giving a certificate means "use HTTPS"
+	}
+	for i, h := range c.HTTPS.Hosts {
+		c.HTTPS.Hosts[i] = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+	}
+	if c.DataDir == "" {
+		c.DataDir = "unilb-data" // next to where UniLB runs, if there's no user folder
+		if dir, err := os.UserConfigDir(); err == nil {
+			c.DataDir = filepath.Join(dir, "unilb")
+		}
 	}
 	ctl := &c.Control
 	if ctl.Mode == "" {
@@ -493,6 +541,9 @@ func (c *Config) validate() error {
 		return err
 	}
 	if _, err := access.NewPolicy("", c.Allow, c.Users); err != nil {
+		return err
+	}
+	if err := c.validateHTTPS(); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
@@ -628,6 +679,32 @@ func (c *Config) validateRoutes() error {
 				return fmt.Errorf("%s: another route already matches %s%s", where, cmp.Or(h, "any host"), r.Path)
 			}
 			seen[key] = true
+		}
+	}
+	return nil
+}
+
+func (c *Config) validateHTTPS() error {
+	h := c.HTTPS
+	if !h.Enabled() {
+		if h.CertFile != "" || h.KeyFile != "" || len(h.Hosts) > 0 {
+			return errors.New("https: set https.listen (like \":8443\") to turn HTTPS on")
+		}
+		return nil
+	}
+	_, port, err := net.SplitHostPort(h.Listen)
+	if err != nil {
+		return fmt.Errorf("https.listen must look like \":8443\" or \"0.0.0.0:443\", got %q", h.Listen)
+	}
+	if h.Listen == c.Listen && port != "0" { // port 0 = any free port: no clash
+		return fmt.Errorf("https.listen and listen are both %q: HTTPS needs its own port", h.Listen)
+	}
+	if (h.CertFile == "") != (h.KeyFile == "") {
+		return errors.New("https: give both cert_file and key_file, or neither (then UniLB's local CA makes certificates)")
+	}
+	for _, name := range h.Hosts {
+		if err := validRouteHost(name); err != nil {
+			return fmt.Errorf("https.hosts: %w", err)
 		}
 	}
 	return nil
