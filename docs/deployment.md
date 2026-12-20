@@ -1,4 +1,4 @@
-# Deploying the Universal Load Balancer
+# Deploying UniLB
 
 Four ways to run it, from simplest to most "cloud". All of them run the same
 program, configured the same way.

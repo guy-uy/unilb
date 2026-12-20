@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to UniLB are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+The first release. Everything below is new.
+
+### Load balancing
+- Reverse proxy with round robin, smooth weighted round robin and least
+  connections.
+- Active health checks (2xx and 3xx count as up) and passive ones from live
+  traffic, with thresholds against flapping.
+- Safe retries: GET, HEAD and OPTIONS without a body move to another backend
+  when one can't be reached; a POST is never sent twice.
+- Live weights and locks through the admin API, without a restart.
+
+### Control plane
+- Advisors: built-in rules, or a local model through Ollama with a fallback
+  to the rules.
+- Every suggestion is verified against the measurements, then limited by
+  guardrails (step size, cooldown, minimum share, locks).
+- Modes: off, suggest (a human approves) and auto. Plain-English policies,
+  such as hours when a machine should stay low.
+- `cmd/advisor-eval`: a benchmark of advisors on 34 labeled situations.
+
+### Dashboard
+- The traffic flow as the main view: ribbons as wide as each backend's
+  share, live requests as moving dots, failures in red.
+- AI suggestions on the flow, with a preview of the new split on hover.
+- Light and dark themes, a switch for the animation, token login.
+
+### Easy to launch
+- `unilb host:port ...`: backends on the command line, no config needed.
+- `unilb -demo`: built-in backends and traffic.
+- `unilb -init`: writes a short, commented starter config.
+- `-listen`, `-health` and `-access-log` flags; a startup banner.
+
+### Security
+- Admin API on localhost by default; it refuses to start exposed without a
+  token. Constant-time token checks, CSRF protection, a strict CSP, and
+  protection from DNS rebinding.
+- The proxy limits how long a backend may take to start answering and how
+  long a client may stall. Uploads must keep a minimum speed, and their size
+  can be capped.
+- Client mistakes (broken or stalled uploads, leaving early) are never
+  counted against a backend. A backend dying mid-answer is.
+- The client's Host is passed on, and a spoofed X-Real-IP is replaced.
+- Backend traffic ignores the machine's HTTP_PROXY setting.
+
+### Packaging
+- Static binaries for Linux, macOS and Windows on x86-64, ARM64 and 32-bit
+  ARM (Raspberry Pi).
+- A distroless container image that runs as non-root.
+- Docker Compose (with the local AI), systemd and Kubernetes setups.
+- Signed releases with build provenance and SBOMs; actions pinned by commit.
+
+[Unreleased]: https://github.com/guy-uy/unilb/commits/main

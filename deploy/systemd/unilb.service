@@ -1,4 +1,4 @@
-# systemd service for the Universal Load Balancer (Linux).
+# systemd service for UniLB (Linux).
 #
 # Install (as root):
 #   install -m 0755 unilb /usr/local/bin/unilb
@@ -10,7 +10,7 @@
 #   journalctl -u unilb -f      # logs
 
 [Unit]
-Description=Universal Load Balancer
+Description=UniLB reverse proxy and load balancer
 Documentation=https://github.com/guy-uy/unilb
 Wants=network-online.target
 After=network-online.target

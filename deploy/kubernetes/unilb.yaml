@@ -1,4 +1,4 @@
-# Universal Load Balancer on Kubernetes.
+# UniLB on Kubernetes.
 #
 #   kubectl create namespace unilb
 #   kubectl -n unilb create secret generic unilb \

@@ -8,6 +8,7 @@ Thanks for helping! Bug reports, ideas and pull requests are welcome.
 - For a bigger change, open an issue first, so we can agree on the approach
   before you spend time on it.
 - Security problems: see [SECURITY.md](SECURITY.md), never a public issue.
+- Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Development
 

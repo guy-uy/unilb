@@ -2,74 +2,199 @@
 
 **A tiny reverse proxy and load balancer with an AI co-pilot that you supervise.**
 
-Put your machines behind it: cloud VMs, a box on your LAN, a friend's laptop.
-It spreads the traffic, routes around failures, and an optional *local* AI
-suggests how to rebalance, explained in plain English. Nothing changes unless
-you approve it, or until you let it act on its own.
+Put your machines behind it: a home server, a Raspberry Pi, a cloud VM, a
+friend's laptop. It spreads the traffic, routes around failures, and an
+optional *local* AI suggests how to rebalance, explained in plain English.
+Nothing changes unless you approve it, or until you let it act on its own.
 
 [![CI](https://github.com/guy-uy/unilb/actions/workflows/ci.yml/badge.svg)](https://github.com/guy-uy/unilb/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8?logo=go&logoColor=white)
 ![Image](https://img.shields.io/badge/image-%3C20%20MB-2496ED?logo=docker&logoColor=white)
+![Platforms](https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Raspberry%20Pi-555)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
-  <img alt="Dashboard: live network map, backends, and an AI suggestion waiting for approval" src="docs/dashboard-light.png">
+  <img alt="Dashboard: live traffic flow from clients through UniLB to three backends, with an AI suggestion waiting for approval" src="docs/dashboard-light.png">
 </picture>
 
-## Why
+## Why UniLB
 
-- **Lightweight.** One 8 MB static binary, a container image under 20 MB, a
-  single dependency. It runs anywhere, Raspberry Pi included.
+- **Lightweight.** One 9 MB binary with a single dependency. A container image
+  under 20 MB. Runs on anything, a Raspberry Pi included.
+- **Starts in one command.** `unilb localhost:3000 localhost:3001` and you're
+  balancing. A config file is optional, and `unilb -init` writes one for you.
 - **You stay in control.** The AI can only *turn down* a backend from the
-  weight you set, never up past it. Every suggestion is fact-checked against
-  the measured numbers, and you can lock any backend or switch the AI off with
-  one click.
-- **It speaks your language.** Tell it *"backup-1 is overflow only: keep it
-  low between 09:00 and 18:00"*, and it applies the policy at the right hours.
-- **Private and free.** The AI runs locally through [Ollama](https://ollama.com).
-  No API keys, and no data leaves your network. No GPU? The built-in rules
-  advisor needs nothing.
-- **Production basics built in.** Health checks, safe retries, graceful
-  shutdown, a token-protected admin API, signed multi-platform releases.
+  weight you set, never above it. Every suggestion is fact-checked against the
+  measured numbers, and you can lock a backend or switch the AI off in one click.
+- **It speaks your language.** Tell it *"backup-1 is overflow only: keep it low
+  between 09:00 and 18:00"* and it applies the policy at the right hours.
+- **Private and free.** The AI runs on your machine through
+  [Ollama](https://ollama.com): no API keys, no data leaves your network. No
+  GPU? The built-in rules advisor needs nothing.
+- **Safe by default.** Health checks, safe retries, timeouts against frozen
+  backends and stalling clients, a token-protected admin API, signed releases.
+
+## Install
+
+Pick one. Every option gives you the same single `unilb` program.
+
+| How | Command |
+|---|---|
+| **Download** (Linux, macOS, Windows; x86, ARM, Raspberry Pi) | Get the archive for your system from [Releases](https://github.com/guy-uy/unilb/releases), unpack it, run `unilb` |
+| **Docker** | `docker pull ghcr.io/guy-uy/unilb` |
+| **Go 1.27+** | `go install github.com/guy-uy/unilb/cmd/unilb@latest` |
+| **From source** | `git clone https://github.com/guy-uy/unilb && cd unilb && go build ./cmd/unilb` |
+
+Check it works: `unilb -version`.
 
 ## Quick start
 
-**See it in 10 seconds**: one command starts UniLB, three built-in demo
-backends (one of them slow) and some traffic.
+**1. See it in 10 seconds.** The demo starts UniLB, three built-in backends
+(one of them slow on purpose) and some traffic:
 
 ```sh
-go run github.com/guy-uy/unilb/cmd/unilb@latest -demo
+unilb -demo
 ```
 
-Open http://127.0.0.1:9090 and watch the traffic flow. Within about 10
-seconds the advisor suggests turning down the slow backend. Hover the
-suggestion to preview the new split, then approve it.
+Open **http://127.0.0.1:9090**. Within about 10 seconds the advisor suggests
+turning down the slow backend. Hover the suggestion to preview the new split,
+then approve it.
 
-**Put it in front of your own servers**: list them, that's the whole setup.
+**2. Put it in front of your own apps.** List them; that's the whole setup:
 
 ```sh
-unilb localhost:3000 localhost:3001                  # names come from host:port
-unilb web=10.0.0.5:80 api=https://10.0.0.6:8443      # or name them
-unilb -listen :80 -health /healthz app1:8080 app2:8080
+unilb localhost:3000 localhost:3001                # names come from host:port
+unilb web=192.168.1.20:80 api=https://10.0.0.6:8443  # or name them
 ```
 
-No config file needed: the proxy listens on `:8080`, the dashboard on
-`127.0.0.1:9090`, and health checks ask for `/` (any 2xx or 3xx counts as
-up). Add a `config.yaml` when you want more.
+Visitors now connect to **http://localhost:8080** and UniLB shares them out.
+The dashboard is on **http://127.0.0.1:9090**, visible from this computer only.
 
-**With Docker:**
+**3. Keep your settings in a file.** When you want more control:
 
 ```sh
-docker run -d -p 8080:8080 -p 127.0.0.1:9090:9090 \
-  -e UNILB_ADMIN_TOKEN="$(openssl rand -hex 24)" \
-  ghcr.io/guy-uy/unilb 10.0.0.5:80 10.0.0.6:80
+unilb -init localhost:3000 localhost:3001   # writes a short, commented config.yaml
+unilb                                       # starts from config.yaml in this folder
 ```
 
-Or the full demo with Compose, local AI included:
-`docker compose -f compose.yaml -f compose.ai.yaml up` (see the guide below).
+Edit `config.yaml` and restart. The full reference of every option, each
+explained, is [`config.yaml`](config.yaml) in this repository.
 
-More setups (Compose with the local AI, systemd, Kubernetes) are in
-**[docs/deployment.md](docs/deployment.md)**.
+## Using UniLB
+
+### Run copies of one app behind one address
+
+```sh
+unilb -listen :80 app-1=192.168.1.20:3000 app-2=192.168.1.21:3000
+```
+
+If a copy stops answering, UniLB stops sending it visitors within seconds and
+takes it back when it recovers. Safe requests (GET, HEAD) that fail are
+retried on another copy; a POST is never sent twice.
+
+Your app has a health page? `-health /healthz` makes UniLB check that page
+instead of `/`. Any 2xx or 3xx answer counts as up.
+
+### Give machines different shares
+
+In `config.yaml`, `weight` is each backend's share. With weights 3 and 1, the
+first gets 3 visitors out of 4. Weight 0 *drains* a backend: no new visitors,
+so you can update it safely.
+
+```yaml
+algorithm: weighted_round_robin   # or least_connections: whoever is least busy
+backends:
+  - { name: big-server, url: http://192.168.1.20:3000, weight: 3 }
+  - { name: old-laptop, url: http://192.168.1.30:3000, weight: 1 }
+```
+
+Weights can also be changed live on the dashboard, without a restart.
+
+### Open the dashboard from another device
+
+The dashboard listens on this computer only. To open it from your phone or
+another PC, protect it with a token first, then listen on every interface:
+
+```sh
+export UNILB_ADMIN_TOKEN="$(openssl rand -hex 24)"   # PowerShell: $env:UNILB_ADMIN_TOKEN = "..."
+unilb -config config.yaml                            # with admin: { listen: ":9090" }
+```
+
+UniLB refuses to start with an exposed dashboard and no token.
+
+### See every request
+
+```sh
+unilb -access-log localhost:3000
+```
+
+One line per request: client, method, host, path, status, size, time and the
+backend that answered. Query strings are never logged, as they often carry
+tokens or emails.
+
+### Let the AI help
+
+The **rules** advisor is built in: it spots slow or failing backends and
+suggests turning them down. For plain-English policies, install
+[Ollama](https://ollama.com), then:
+
+```sh
+ollama pull gemma4:e4b-it-qat
+```
+
+```yaml
+control:
+  mode: suggest        # off | suggest (you approve) | auto
+  advisor: ollama
+  policy: "old-laptop is overflow only: keep it low between 09:00 and 18:00."
+```
+
+How the AI was chosen and measured: [docs/ai-advisor.md](docs/ai-advisor.md).
+
+### Keep it running
+
+| Setup | Guide |
+|---|---|
+| Docker | `docker run -d --restart unless-stopped -p 8080:8080 -p 127.0.0.1:9090:9090 -e UNILB_ADMIN_TOKEN=... ghcr.io/guy-uy/unilb 192.168.1.20:3000` |
+| Docker Compose (with the local AI) | [docs/deployment.md#2-docker-compose](docs/deployment.md#2-docker-compose) |
+| Linux service (systemd) | [docs/deployment.md#3-linux-service-systemd](docs/deployment.md#3-linux-service-systemd) |
+| Kubernetes | [docs/deployment.md#4-kubernetes](docs/deployment.md#4-kubernetes) |
+
+## Configuration
+
+Settings come from three places. The first one wins:
+
+1. **Command line:** backends, `-listen`, `-health`, `-access-log`.
+2. **Environment:** `UNILB_BACKENDS`, `UNILB_ADMIN_TOKEN`, `UNILB_CONFIG`, `TZ`.
+3. **The config file:** `config.yaml`, or the path in `-config`.
+
+| Command | What it does |
+|---|---|
+| `unilb BACKEND...` | balance these backends (`host:port`, a URL, or `name=URL`) |
+| `unilb -demo` | try it with built-in backends and traffic |
+| `unilb -init [BACKEND...]` | write a starter `config.yaml` |
+| `unilb -config FILE` | use another config file |
+| `unilb -listen :80` | the address visitors connect to (default `:8080`) |
+| `unilb -health /healthz` | the page health checks ask for |
+| `unilb -access-log` | log every request |
+| `unilb -version` | print the version |
+
+| Environment variable | Purpose |
+|---|---|
+| `UNILB_ADMIN_TOKEN` | protects the dashboard and admin API (required when they're reachable from other machines) |
+| `UNILB_BACKENDS` | backends without a config file: `web-1=http://10.0.0.5,web-2=http://10.0.0.6` |
+| `UNILB_CONFIG` | path of the config file |
+| `TZ` | time zone for policy hours, e.g. `Europe/London` |
+
+Defaults that protect you, all changeable in `config.yaml`:
+
+| Setting | Default | Why |
+|---|---|---|
+| `proxy.response_timeout` | 2m | a frozen backend can't hold visitors forever |
+| `proxy.client_timeout` | 60s | a stalling client can't hold a connection forever |
+| `proxy.max_body_size` | off | set e.g. `100MB` to cap uploads |
+| `proxy.max_attempts` | 3 | backends a safe request may try |
+| `health_check.interval` | 5s | how often each backend is checked |
 
 ## How it works
 
@@ -87,74 +212,35 @@ More setups (Compose with the local AI, systemd, Kubernetes) are in
 ```
 
 The **data plane** never waits for the AI. It forwards every request,
-retries safe ones (GET, HEAD) on another backend, and takes failing backends
-out of rotation.
+retries safe ones on another backend, and takes failing backends out of
+rotation.
 
 The **control plane** looks at the numbers every few seconds and proposes
 changes. Each proposal passes three checks before anything moves:
 
-1. **Verify.** It must agree with the measurements. Raising a slow or
-   failing backend is vetoed, and so is lowering a healthy one without a
-   policy reason.
+1. **Verify.** It must agree with the measurements. Raising a slow or failing
+   backend is vetoed, and so is lowering a healthy one without a policy reason.
 2. **Guardrails.** At most halve or double per step, a cooldown between
-   changes, a minimum share, and locked or unhealthy backends are never
-   touched.
+   changes, a minimum share. Locked or unhealthy backends are never touched.
 3. **Mode.** `off`, `suggest` (waits for your Approve) or `auto`.
 
-Load balancing algorithms: `round_robin`, `weighted_round_robin`,
-`least_connections`.
-
-## The AI advisor
-
 The model picks *decrease*, *increase* or *hold* for each backend and says
-why. The code does the arithmetic: latency ratios, error rates, whether "now"
-is inside a policy's time window. Small models are good with language and
-unreliable with math, so each side does what it does best.
-
-The model was chosen by measurement: `cmd/advisor-eval` scores advisors on
-34 labeled situations. "Harmful" counts decisions that would make things
-worse, after verification.
+why; the code does the arithmetic. Small models are good with language and
+unreliable with math, so each side does what it does best. Measured on 34
+labeled situations:
 
 | advisor | correct | harmful | time per decision |
 |---|---|---|---|
 | rules (built in, no AI) | 94.2% (100% on numbers, can't read policies) | 1.9% | instant |
 | **gemma4:e4b** (default model) | **97.1%** | **1.0%** | ~2 s on a laptop GPU |
 
-```yaml
-control:
-  mode: suggest          # off | suggest | auto
-  advisor: ollama        # or: rules
-  policy: "backup-1 is overflow only: keep it low between 09:00 and 18:00."
-  ollama:
-    model: gemma4:e4b-it-qat
-    fallback: rules      # if the model is slow, down or confused
-```
-
-Each load balancer can use its own model and effort. Every approval and
-rejection is saved as a dataset of *your* judgement, for evaluating models or
-fine-tuning one later. Method and full results:
-[docs/ai-advisor.md](docs/ai-advisor.md).
-
-## Configuration
-
-Everything is in one YAML file, and [`config.yaml`](config.yaml) explains
-every option. The common settings can also come from the environment:
-
-| Variable | Purpose |
-|---|---|
-| `UNILB_BACKENDS` | backends without a config file: `name=url,name=url` |
-| `UNILB_ADMIN_TOKEN` | protects the admin API and dashboard (required when exposed) |
-| `UNILB_CONFIG` | path of the config file |
-| `TZ` | time zone for policy hours |
-
 ## Admin API
 
-On `127.0.0.1:9090` by default. When a token is set, send
-`Authorization: Bearer <token>`.
+The dashboard is built on this API, on `127.0.0.1:9090` by default. With a
+token, send `Authorization: Bearer <token>`.
 
 | Request | What it does |
 |---|---|
-| `GET /` | the dashboard |
 | `GET /backends` | health, weight, scale, traffic share and stats of every backend |
 | `PUT /backends/{name}/weight` `{"weight": 0}` | change a weight live (0 = drain) |
 | `PUT /backends/{name}/lock` `{"locked": true}` | keep the control plane away from a backend |
@@ -167,46 +253,49 @@ On `127.0.0.1:9090` by default. When a token is set, send
 
 ## Security
 
-Secure by default: the admin API listens on this machine only, refuses to
-start exposed without a token, and rejects cross-site requests and DNS
-rebinding. The proxy cuts off frozen backends and stalling clients, can cap
-upload sizes, never blames a backend for a client's broken request, and
-replaces spoofed client-IP headers. The image
-has no shell and runs unprivileged. Releases are signed and come with build
-provenance. Found a vulnerability? Please report it privately: see
-[SECURITY.md](SECURITY.md).
+- **The dashboard** listens on this machine only, refuses to start exposed
+  without a token, and rejects cross-site requests and DNS rebinding.
+- **The proxy** cuts off frozen backends and stalling clients, can cap upload
+  sizes, never blames a backend for a client's broken request, and replaces
+  spoofed client-IP headers.
+- **Releases** are signed, with build provenance and an SBOM. The image has no
+  shell and runs unprivileged.
+
+Found a vulnerability? Please report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Development
 
 ```sh
-go test ./...                 # unit + end-to-end tests
-golangci-lint run
+go test ./...                 # unit and end-to-end tests
+golangci-lint run             # lint and formatting
+go run ./cmd/unilb -demo      # try your changes
 go run ./cmd/advisor-eval     # benchmark the advisors
 ```
 
 The end-to-end tests run the real load balancer against real backends:
-- backends dying and coming back;
-- a POST that must not be retried;
-- 32 MB uploads and streaming;
-- graceful shutdown under load;
-- the AI going offline;
-- hundreds of concurrent requests while settings change.
-
-CI runs everything on Linux, Windows and macOS. It also runs the race
-detector, a vulnerability scan, a workflow security audit and a container
-smoke test. See [CONTRIBUTING.md](CONTRIBUTING.md).
+backends dying and coming back, a POST that must not be retried, big uploads
+and streams, graceful shutdown under load, the AI going offline, hundreds of
+concurrent requests while settings change, and replays of attacks (broken
+uploads, stalling clients, DNS rebinding). CI runs them on Linux, Windows and
+macOS with the race detector, plus a vulnerability scan, a workflow security
+audit and a container smoke test.
 
 ```
-cmd/unilb              the load balancer
+cmd/unilb           the program
 cmd/testbackend     a fake backend (-delay simulates a slow machine)
 cmd/advisor-eval    the advisor benchmark
-internal/proxy      request forwarding and safe retries
+internal/proxy      forwarding, retries, timeouts and limits
 internal/balancer   backends, stats, algorithms
 internal/health     active and passive health checks
-internal/control    advisors (rules, Ollama), Verify, guardrails, modes
-internal/admin      admin API, auth, dashboard (internal/admin/ui)
+internal/control    advisors (rules, Ollama), verification, guardrails, modes
+internal/admin      admin API, auth and the dashboard (internal/admin/ui)
+internal/config     config file, defaults, validation, -init
+internal/demo       the built-in demo backends and traffic
 internal/app        wiring; end-to-end tests
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change, and
+[CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ## Roadmap
 
@@ -214,7 +303,9 @@ internal/app        wiring; end-to-end tests
 - [x] Control plane with rules, local AI, verification and guardrails
 - [x] Dashboard, plain-English policies, advisor benchmark
 - [x] Container image, Compose, systemd, Kubernetes, signed releases
-- [ ] TLS termination and mTLS to backends
-- [ ] Shared state for running several replicas
-- [ ] Prometheus metrics
-- [ ] Access log in the dashboard
+- [x] Hardening: timeouts, upload limits, DNS-rebinding protection, access log
+- [ ] Routing by domain and path: one address per app
+- [ ] Access control: LAN-only apps, password protection
+- [ ] HTTPS with a local certificate authority
+- [ ] Saved settings, config reload, Prometheus metrics
+- [ ] Docker auto-discovery
