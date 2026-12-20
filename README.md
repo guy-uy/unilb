@@ -241,6 +241,25 @@ control:
 
 How the AI was chosen and measured: [docs/ai-advisor.md](docs/ai-advisor.md).
 
+### Graphs with Prometheus and Grafana
+
+The admin port serves `GET /metrics` in the Prometheus format: requests,
+failures, in-flight requests and a latency histogram per backend, answers
+by route and status class, health, weights, the AI's scale and mode. In
+`prometheus.yml`:
+
+```yaml
+scrape_configs:
+  - job_name: unilb
+    static_configs:
+      - targets: ["192.168.1.10:9090"]
+    authorization:
+      credentials_file: /etc/prometheus/unilb-token   # the admin token, if set
+```
+
+Prometheus on another machine needs the admin port reachable there:
+`admin.listen: ":9090"` plus a token, as for the dashboard.
+
 ### Keep it running
 
 | Setup | Guide |
@@ -337,6 +356,7 @@ token, send `Authorization: Bearer <token>`.
 |---|---|
 | `GET /backends` | health, weight, scale, share of its route's traffic, and stats of every backend |
 | `GET /routes` | which names and paths go to which backends |
+| `GET /metrics` | numbers for Prometheus (see above) |
 | `PUT /backends/{name}/weight` `{"weight": 0}` | change a weight live (0 = drain) |
 | `PUT /backends/{name}/lock` `{"locked": true}` | keep the control plane away from a backend |
 | `GET /control` | mode, pending suggestions, history, vetoes |

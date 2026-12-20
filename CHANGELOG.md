@@ -50,6 +50,13 @@ The first release. Everything below is new.
 - `data_dir` / `UNILB_DATA_DIR`; the image and systemd unit use
   `/var/lib/unilb`. A startup warning when passwords would cross plain HTTP.
 
+### Metrics
+- `GET /metrics` on the admin port, in the Prometheus text format, behind
+  the admin token: per backend requests, failures, in flight, health,
+  weight, AI scale, share and a time-to-first-byte histogram; answers per
+  route by status class; requests that matched no route; AI mode and
+  pending suggestions; build info, uptime and Go memory. No new dependency.
+
 ### Control plane
 - Advisors: built-in rules, or a local model through Ollama with a fallback
   to the rules.

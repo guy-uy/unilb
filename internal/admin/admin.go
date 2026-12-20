@@ -6,6 +6,7 @@
 //
 //	GET  /backends                         -> every backend with its stats
 //	GET  /routes                           -> which addresses go to which backends
+//	GET  /metrics                          -> numbers for Prometheus
 //	PUT  /backends/{name}/weight           -> change a weight    {"weight": 2}
 //	PUT  /backends/{name}/lock             -> lock / unlock      {"locked": true}
 //	GET  /control                          -> mode, pending suggestions, history
@@ -26,6 +27,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -38,6 +40,7 @@ import (
 	"github.com/guy-uy/unilb/internal/control"
 
 	"github.com/guy-uy/unilb/internal/access"
+	"github.com/guy-uy/unilb/internal/metrics"
 )
 
 // BackendInfo is what the API shows for one backend.
@@ -83,6 +86,9 @@ type Options struct {
 
 	// Routes are shown by GET /routes.
 	Routes []RouteInfo
+
+	// Metrics writes the Prometheus metrics for GET /metrics.
+	Metrics func(io.Writer)
 }
 
 // NewHandler returns the admin API as an http.Handler.
@@ -124,6 +130,14 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 		writeJSON(w, http.StatusOK, out)
 	})
 
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Metrics == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", metrics.ContentType)
+		opts.Metrics(w)
+	})
 	mux.HandleFunc("GET /routes", func(w http.ResponseWriter, r *http.Request) {
 		routes := opts.Routes
 		if routes == nil {

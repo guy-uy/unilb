@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/guy-uy/unilb/internal/access"
@@ -58,11 +59,36 @@ type Route struct {
 	Backends    []*balancer.Backend
 }
 
+// RouteAnswers counts one route's answers by status class.
+type RouteAnswers struct {
+	Route   string
+	ByClass [5]int64 // 1xx, 2xx, 3xx, 4xx, 5xx
+}
+
+// Answers returns every route's answer counts, in config order.
+func (h *Handler) Answers() []RouteAnswers {
+	out := make([]RouteAnswers, len(h.routes))
+	for i, rt := range h.routes {
+		out[i].Route = rt.Name
+		for c := range 5 {
+			out[i].ByClass[c] = h.answers[rt][c].Load()
+		}
+	}
+	return out
+}
+
+// Unrouted counts requests that matched no route (they got a 404).
+func (h *Handler) Unrouted() int64 { return h.unrouted.Load() }
+
 // Handler is an http.Handler: anything with a ServeHTTP method can serve web requests.
 type Handler struct {
 	routes []*Route
 	opts   Options
 	gate   *access.Gate
+
+	// Answers per route by status class (1xx..5xx), for metrics.
+	answers  map[*Route]*[5]atomic.Int64
+	unrouted atomic.Int64 // requests that matched no route
 
 	// One ReverseProxy per backend. Each one has its target baked in, and
 	// its own Transport (connection settings), so later a cloud backend can
@@ -84,10 +110,12 @@ func NewRouter(routes []Route, opts Options) *Handler {
 	if opts.ConnectTimeout == 0 {
 		opts.ConnectTimeout = 2 * time.Second
 	}
-	h := &Handler{opts: opts, gate: access.NewGate(), proxies: make(map[*balancer.Backend]*httputil.ReverseProxy)}
+	h := &Handler{opts: opts, gate: access.NewGate(), proxies: make(map[*balancer.Backend]*httputil.ReverseProxy),
+		answers: map[*Route]*[5]atomic.Int64{}}
 	for i := range routes {
 		rt := &routes[i]
 		h.routes = append(h.routes, rt)
+		h.answers[rt] = new([5]atomic.Int64)
 		for _, be := range rt.Backends {
 			h.proxies[be] = h.newReverseProxy(be, rt)
 		}
@@ -223,10 +251,20 @@ func (h *Handler) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	rt := h.match(r)
 	if rt == nil {
+		h.unrouted.Add(1)
 		http.Error(w, "no app is set up at this address", http.StatusNotFound)
 		return
 	}
 	w.route = rt.Name
+	defer func() {
+		status := w.status
+		if status == 0 && isUpgrade(r) {
+			status = http.StatusSwitchingProtocols
+		}
+		if class := status/100 - 1; class >= 0 && class < 5 { // 0 = nobody left to answer
+			h.answers[rt][class].Add(1)
+		}
+	}()
 	if _, ok := h.gate.Check(w, r, rt.Access); !ok {
 		return
 	}

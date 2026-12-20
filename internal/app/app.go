@@ -38,13 +38,15 @@ type App struct {
 	advisor control.Advisor
 	model   *control.Ollama // nil when the advisor is the rules
 	proxy   *http.Server
-	https   *http.Server // nil when HTTPS is off
+	handler *proxy.Handler // the routing and forwarding behind proxy (and https)
+	https   *http.Server   // nil when HTTPS is off
 	admin   *http.Server
 
 	// CA is UniLB's local certificate authority, when HTTPS uses it.
 	CA *certs.Authority
 
 	proxyLn, adminLn, httpsLn net.Listener
+	started                   time.Time
 	cancel                    context.CancelFunc
 	errs                      chan error     // a server that stopped unexpectedly
 	wg                        sync.WaitGroup // background goroutines
@@ -52,7 +54,7 @@ type App struct {
 
 // New builds everything but starts nothing.
 func New(cfg *config.Config, version string) (*App, error) {
-	a := &App{cfg: cfg, version: version, errs: make(chan error, 3)}
+	a := &App{cfg: cfg, version: version, errs: make(chan error, 3), started: time.Now()}
 
 	// The top-level backends are the catch-all route; each configured route
 	// is a group of its own, with its own balancer.
@@ -91,16 +93,17 @@ func New(cfg *config.Config, version string) (*App, error) {
 	}
 
 	a.checker = health.NewChecker(a.Backends, cfg.HealthCheck)
+	a.handler = proxy.NewRouter(routes, proxy.Options{
+		MaxAttempts:     cfg.Proxy.MaxAttempts,
+		ConnectTimeout:  cfg.Proxy.ConnectTimeout,
+		ResponseTimeout: max(cfg.Proxy.ResponseTimeout, 0), // negative = no limit
+		ClientTimeout:   max(cfg.Proxy.ClientTimeout, 0),
+		MaxBodySize:     int64(cfg.Proxy.MaxBodySize),
+		AccessLog:       cfg.Log.Access,
+		OnFailure:       a.checker.ReportFailure, // passive health checks
+	})
 	a.proxy = &http.Server{
-		Handler: proxy.NewRouter(routes, proxy.Options{
-			MaxAttempts:     cfg.Proxy.MaxAttempts,
-			ConnectTimeout:  cfg.Proxy.ConnectTimeout,
-			ResponseTimeout: max(cfg.Proxy.ResponseTimeout, 0), // negative = no limit
-			ClientTimeout:   max(cfg.Proxy.ClientTimeout, 0),
-			MaxBodySize:     int64(cfg.Proxy.MaxBodySize),
-			AccessLog:       cfg.Log.Access,
-			OnFailure:       a.checker.ReportFailure, // passive health checks
-		}),
+		Handler: a.handler,
 		// Protects against clients that send headers very slowly to tie up
 		// the server (the "Slowloris" attack).
 		ReadHeaderTimeout: 10 * time.Second,
@@ -133,6 +136,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 	a.admin = &http.Server{
 		Handler: admin.NewHandler(a.Backends, a.Control, admin.Options{
 			Version: version, Token: cfg.Admin.Token, AllowedHosts: cfg.Admin.AllowedHosts, Routes: a.Routes,
+			Metrics: a.writeMetrics,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

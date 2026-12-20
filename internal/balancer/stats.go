@@ -1,6 +1,7 @@
 package balancer
 
 import (
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,7 +23,17 @@ type Stats struct {
 	// mutex (a lock: one goroutine at a time) instead of atomics.
 	mu         sync.Mutex
 	avgLatency time.Duration
+
+	// A latency histogram for Prometheus: how many answers took up to
+	// 5 ms, up to 10 ms, ... (one counter per bucket, the last for "slower
+	// than 10 s"), and the total time.
+	buckets   [len(LatencyBuckets) + 1]atomic.Int64
+	sumMicros atomic.Int64
 }
+
+// LatencyBuckets are the histogram's upper bounds in seconds (Prometheus'
+// usual ones, from 5 ms to 10 s).
+var LatencyBuckets = [...]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
 // latencySmoothing is how much one new request moves the average.
 // 0.1 means "the new request counts 10%, the past counts 90%".
@@ -43,6 +54,8 @@ func (s *Stats) Done(took time.Duration, failed bool) {
 		s.failures.Add(1)
 		return // a failed connection says nothing about how fast the backend answers
 	}
+	s.buckets[sort.SearchFloat64s(LatencyBuckets[:], took.Seconds())].Add(1)
+	s.sumMicros.Add(took.Microseconds())
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -67,6 +80,27 @@ type Snapshot struct {
 	Requests     int64   `json:"requests"`
 	Failures     int64   `json:"failures"`
 	AvgLatencyMs float64 `json:"avg_latency_ms"`
+}
+
+// Histogram is the latency histogram in Prometheus' shape: Cumulative[i]
+// counts answers that took at most LatencyBuckets[i] seconds.
+type Histogram struct {
+	Cumulative []int64
+	Count      int64   // all answers (the "+Inf" bucket)
+	Sum        float64 // seconds, all answers together
+}
+
+// Latency returns the histogram of time to first byte.
+func (s *Stats) Latency() Histogram {
+	h := Histogram{Cumulative: make([]int64, len(LatencyBuckets))}
+	for i := range s.buckets {
+		h.Count += s.buckets[i].Load()
+		if i < len(LatencyBuckets) {
+			h.Cumulative[i] = h.Count
+		}
+	}
+	h.Sum = float64(s.sumMicros.Load()) / 1e6
+	return h
 }
 
 // Snapshot returns the current numbers.

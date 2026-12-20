@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 )
 
 // newTestBackends makes n backends named a, b, c, ...
@@ -86,5 +87,23 @@ func TestRoundRobinConcurrent(t *testing.T) {
 		if diff := counts[name] - 33_333; diff < 0 || diff > 1 {
 			t.Errorf("%s got %d, want 33333 or 33334", name, counts[name])
 		}
+	}
+}
+
+func TestLatencyHistogram(t *testing.T) {
+	var s Stats
+	for _, d := range []time.Duration{3 * time.Millisecond, 5 * time.Millisecond, 30 * time.Millisecond, 20 * time.Second} {
+		s.Start()
+		s.Done(d, false)
+	}
+	s.Start()
+	s.Done(0, true) // failures aren't answers: not in the histogram
+	h := s.Latency()
+	// Buckets: 0.005 0.01 0.025 0.05 ... 10. 3 ms and 5 ms are <= 5 ms.
+	if h.Cumulative[0] != 2 || h.Cumulative[2] != 2 || h.Cumulative[3] != 3 || h.Cumulative[len(h.Cumulative)-1] != 3 || h.Count != 4 {
+		t.Errorf("histogram = %+v", h)
+	}
+	if h.Sum < 20.037 || h.Sum > 20.039 {
+		t.Errorf("sum = %v s, want 20.038", h.Sum)
 	}
 }

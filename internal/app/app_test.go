@@ -25,6 +25,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"github.com/guy-uy/unilb/internal/config"
+	"regexp"
 )
 
 // ---------- helpers ----------
@@ -726,5 +727,47 @@ func TestHTTPSWithoutRedirect(t *testing.T) {
 	lb := startLB(t, lbOptions{extra: extra}, newBackend(t, "web"))
 	if code, body, _ := get(t, "http://"+lb.ProxyAddr()+"/"); code != 200 || body != "hello from web" {
 		t.Errorf("plain HTTP with redirect off: %d %q", code, body)
+	}
+}
+
+// ---------- metrics ----------
+
+func TestMetrics(t *testing.T) {
+	a := newBackend(t, "a")
+	lb := startLB(t, lbOptions{extra: `routes:
+  - host: other.lan
+    backends: [{name: o, url: http://127.0.0.1:1}]
+`}, a)
+	for range 3 {
+		if code, _, _ := get(t, "http://"+lb.ProxyAddr()+"/"); code != 200 {
+			t.Fatal(code)
+		}
+	}
+	code, body, hdr := get(t, "http://"+lb.AdminAddr()+"/metrics")
+	if code != 200 || !strings.HasPrefix(hdr.Get("Content-Type"), "text/plain; version=0.0.4") {
+		t.Fatalf("GET /metrics: %d %s", code, hdr.Get("Content-Type"))
+	}
+	for _, want := range []string{
+		`unilb_build_info{version="test"} 1`,
+		`unilb_backend_requests_total{route="",backend="a"} 3`,
+		`unilb_backend_up{route="",backend="a"} 1`,
+		`unilb_backend_share_ratio{route="",backend="a"} 1`,
+		`unilb_backend_weight{route="other.lan",backend="o"} 1`,
+		`unilb_backend_latency_seconds_count{route="",backend="a"} 3`,
+		`unilb_backend_latency_seconds_bucket{route="",backend="a",le="+Inf"} 3`,
+		`unilb_responses_total{route="",code="2xx"} 3`,
+		`unilb_ai_mode{mode="off"} 1`,
+		"# TYPE unilb_backend_latency_seconds histogram",
+	} {
+		if !strings.Contains(body, want+"\n") && !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	// Every line is a comment or "name{labels} value", as Prometheus parses it.
+	line := regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*(\{([a-zA-Z_][a-zA-Z0-9_]*="([^"\\]|\\.)*",?)*\})? [-+0-9.eEInfNa]+$`)
+	for _, l := range strings.Split(strings.TrimSpace(body), "\n") {
+		if !strings.HasPrefix(l, "# ") && !line.MatchString(l) {
+			t.Errorf("not a valid line: %q", l)
+		}
 	}
 }
