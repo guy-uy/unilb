@@ -285,6 +285,7 @@ func (c *Controller) observe(now time.Time) Observation {
 		prev := c.prevStats[b]
 		v := BackendView{
 			Name:         b.Name,
+			Route:        b.Route,
 			Platform:     b.Platform,
 			Notes:        b.Notes,
 			Healthy:      b.Healthy(),
@@ -317,7 +318,7 @@ func (c *Controller) observe(now time.Time) Observation {
 	// and which way its latency is moving.
 	for i := range obs.Backends {
 		b := &obs.Backends[i]
-		if median, ok := medianLatencyOfOthers(obs.Backends, b.Name, 0); ok && b.AvgLatencyMs > 0 {
+		if median, ok := medianLatencyOfOthers(obs.Backends, b.Name, b.Route, 0); ok && b.AvgLatencyMs > 0 {
 			b.LatencyVsOthers = math.Round(b.AvgLatencyMs/median*10) / 10
 		}
 		b.LatencyTrend = trend(b.PrevAvgLatencyMs, b.AvgLatencyMs)

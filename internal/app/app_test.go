@@ -577,3 +577,72 @@ func TestConcurrentTrafficAndAdminChanges(t *testing.T) {
 		t.Errorf("backends saw %d requests, want 600", total)
 	}
 }
+
+// ---------- routing ----------
+
+// One address per app: each name reaches its own backend, anything else the
+// catch-all; health checks use each route's own page.
+func TestRoutesEndToEnd(t *testing.T) {
+	photos, nas, other := newBackend(t, "photos"), newBackend(t, "nas"), newBackend(t, "other")
+	extra := fmt.Sprintf(`routes:
+  - host: photos.home.lan
+    backends: [{name: photos, url: %s}]
+  - host: "*.nas.lan"
+    path: /files
+    strip_prefix: true
+    health_path: /health
+    backends: [{name: nas, url: %s}]
+`, photos.srv.URL, nas.srv.URL)
+	lb := startLB(t, lbOptions{extra: extra}, other)
+
+	call := func(host, path string) string {
+		req, _ := http.NewRequest("GET", "http://"+lb.ProxyAddr()+path, nil)
+		req.Host = host
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return string(body)
+	}
+	for _, c := range []struct{ host, path, want string }{
+		{"photos.home.lan", "/albums", "hello from photos"},
+		{"box.nas.lan:8080", "/files/report.pdf", "hello from nas"},
+		{"box.nas.lan", "/", "hello from other"}, // right host, wrong path: the catch-all
+		{"unknown.example", "/", "hello from other"},
+	} {
+		if got := call(c.host, c.path); got != c.want {
+			t.Errorf("%s%s: %q, want %q", c.host, c.path, got, c.want)
+		}
+	}
+
+	// Each route has one backend, so each gets 100% of ITS route's traffic.
+	var list []struct {
+		Name  string  `json:"name"`
+		Route string  `json:"route"`
+		Share float64 `json:"share_percent"`
+	}
+	resp, err := client.Get("http://" + lb.AdminAddr() + "/backends")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	routes := map[string]string{}
+	for _, b := range list {
+		routes[b.Name] = b.Route
+		if b.Share != 100 {
+			t.Errorf("%s: share %.0f%%, want 100%% of its route", b.Name, b.Share)
+		}
+	}
+	if routes["photos"] != "photos.home.lan" || routes["nas"] != "*.nas.lan/files" || routes["other"] != "" {
+		t.Errorf("routes = %v", routes)
+	}
+	code, body, _ := get(t, "http://"+lb.AdminAddr()+"/routes")
+	if code != 200 || !strings.Contains(body, `"*.nas.lan"`) || !strings.Contains(body, `"strip_prefix": true`) {
+		t.Errorf("GET /routes: %d %s", code, body)
+	}
+}

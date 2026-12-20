@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"net/url"
@@ -23,6 +24,10 @@ listen: ":8080"
 algorithm: round_robin
 
 # The servers that do the work. weight = share of traffic (default 1, 0 = drain).
+%s
+# One address per app: requests for a name (or a path) go to its own
+# backends. Point the names at this machine first, in your router's DNS or
+# your hosts file. Names ending in .localhost work on this computer at once.
 %s
 # UniLB asks each backend for this page every few seconds. 2xx or 3xx = up.
 health_check:
@@ -47,9 +52,20 @@ log:
 // exampleBackends are used when `unilb -init` is given no backends.
 var exampleBackends = []Backend{{Name: "app-1", URL: "http://localhost:3000"}}
 
-// Starter returns a ready-to-edit config file for these backends.
-func Starter(backends []Backend) []byte {
-	if len(backends) == 0 {
+// exampleRoutes is shown, commented out, when -init is given no routes.
+const exampleRoutes = `# routes:
+#   - host: photos.home.lan
+#     backends:
+#       - url: http://192.168.1.20:2283
+#   - host: nas.home.lan
+#     health_path: /       # the page health checks ask this app for
+#     backends:
+#       - url: http://192.168.1.21:5000
+`
+
+// Starter returns a ready-to-edit config file for these backends and routes.
+func Starter(backends []Backend, routes []Route) []byte {
+	if len(backends) == 0 && len(routes) == 0 {
 		backends = exampleBackends
 	}
 	// Marshal the list with the YAML library, so any name or URL comes out
@@ -59,19 +75,41 @@ func Starter(backends []Backend) []byte {
 		URL    string `yaml:"url"`
 		Weight *int   `yaml:"weight,omitempty"`
 	}
-	list := make([]entry, 0, len(backends))
-	for _, b := range backends {
-		name := b.Name
-		if name == "" {
-			name = hostOf(b.URL)
+	entries := func(backends []Backend) []entry {
+		list := make([]entry, 0, len(backends))
+		for _, b := range backends {
+			list = append(list, entry{Name: cmp.Or(b.Name, hostOf(b.URL)), URL: b.URL, Weight: b.Weight})
 		}
-		list = append(list, entry{Name: name, URL: b.URL, Weight: b.Weight})
+		return list
 	}
+	type route struct {
+		Host     HostList `yaml:"host,omitempty,flow"`
+		Path     string   `yaml:"path,omitempty"`
+		Backends []entry  `yaml:"backends"`
+	}
+	backendBlock := "backends: []  # none: a request that matches no route gets a 404\n"
+	if len(backends) > 0 {
+		backendBlock = toYAML(map[string]any{"backends": entries(backends)})
+	}
+	routeBlock := exampleRoutes
+	if len(routes) > 0 {
+		list := make([]route, len(routes))
+		for i, r := range routes {
+			list[i] = route{Host: r.Host, Path: r.Path, Backends: entries(r.Backends)}
+		}
+		routeBlock = toYAML(map[string]any{"routes": list})
+	}
+	return fmt.Appendf(nil, starterTemplate, backendBlock, routeBlock)
+}
+
+// toYAML marshals v with 2-space indents, so names and URLs come out
+// correctly quoted, whatever they contain.
+func toYAML(v any) string {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	_ = enc.Encode(map[string]any{"backends": list}) // can't fail: plain strings and ints
-	return fmt.Appendf(nil, starterTemplate, buf.String())
+	_ = enc.Encode(v) // can't fail: plain strings and ints
+	return buf.String()
 }
 
 // hostOf returns "10.0.0.5:3000" for "http://10.0.0.5:3000", the default name.
@@ -83,7 +121,7 @@ func hostOf(raw string) string {
 }
 
 // WriteStarter writes Starter(backends) to path, but never over an existing file.
-func WriteStarter(path string, backends []Backend) error {
+func WriteStarter(path string, backends []Backend, routes []Route) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("%s already exists: not overwriting it (delete it, or use -config to pick another name)", path)
@@ -91,7 +129,7 @@ func WriteStarter(path string, backends []Backend) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(Starter(backends)); err != nil {
+	if _, err := f.Write(Starter(backends, routes)); err != nil {
 		f.Close()
 		return err
 	}

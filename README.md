@@ -22,7 +22,8 @@ Nothing changes unless you approve it, or until you let it act on its own.
 - **Lightweight.** One 9 MB binary with a single dependency. A container image
   under 20 MB. Runs on anything, a Raspberry Pi included.
 - **Starts in one command.** `unilb localhost:3000 localhost:3001` and you're
-  balancing. A config file is optional, and `unilb -init` writes one for you.
+  balancing. `-route photos.home.lan=...` gives each app its own address. A
+  config file is optional, and `unilb -init` writes one for you.
 - **You stay in control.** The AI can only *turn down* a backend from the
   weight you set, never above it. Every suggestion is fact-checked against the
   measured numbers, and you can lock a backend or switch the AI off in one click.
@@ -95,6 +96,41 @@ retried on another copy; a POST is never sent twice.
 Your app has a health page? `-health /healthz` makes UniLB check that page
 instead of `/`. Any 2xx or 3xx answer counts as up.
 
+### One address per app (home lab)
+
+Run Immich, a NAS and a wiki on different machines, and reach each by name:
+
+```sh
+unilb -listen :80 \
+  -route photos.home.lan=192.168.1.20:2283 \
+  -route nas.home.lan=192.168.1.21:5000 \
+  -route wiki.home.lan=192.168.1.22:3000
+```
+
+Then make those names point to the machine running UniLB. Pick one:
+
+- **Your router or Pi-hole/AdGuard:** add a local DNS record for each name,
+  or one wildcard `*.home.lan`. Every device on your network then knows them.
+- **The hosts file** of one computer (`/etc/hosts`, or
+  `C:\Windows\System32\drivers\etc\hosts` on Windows): a line like
+  `192.168.1.10  photos.home.lan nas.home.lan wiki.home.lan`.
+- **To try it on one computer, nothing to set up:** names ending in
+  `.localhost` already point to your own machine. Run
+  `unilb -route photos.localhost=192.168.1.20:2283` and open
+  http://photos.localhost:8080.
+
+A route can also match a path (`-route /api=10.0.0.5:8080`), a name and a
+path (`-route example.lan/api=...`), every name under a domain
+(`*.home.lan` in the config), and have several backends to balance
+(`-route photos.home.lan=192.168.1.20:2283,192.168.1.21:2283`). Requests
+that match no route go to the backends listed without `-route`, or get a 404
+if there are none. In `config.yaml`, routes can also strip their path prefix
+and use their own health page and algorithm: see the `routes:` section of
+[`config.yaml`](config.yaml).
+
+On the dashboard each backend shows the address it serves, and the AI only
+compares backends of the same app with each other.
+
 ### Give machines different shares
 
 In `config.yaml`, `weight` is each backend's share. With weights 3 and 1, the
@@ -164,13 +200,14 @@ How the AI was chosen and measured: [docs/ai-advisor.md](docs/ai-advisor.md).
 
 Settings come from three places. The first one wins:
 
-1. **Command line:** backends, `-listen`, `-health`, `-access-log`.
+1. **Command line:** backends, `-route`, `-listen`, `-health`, `-access-log`.
 2. **Environment:** `UNILB_BACKENDS`, `UNILB_ADMIN_TOKEN`, `UNILB_CONFIG`, `TZ`.
 3. **The config file:** `config.yaml`, or the path in `-config`.
 
 | Command | What it does |
 |---|---|
 | `unilb BACKEND...` | balance these backends (`host:port`, a URL, or `name=URL`) |
+| `unilb -route HOST=BACKEND` | one address per app; repeat for each app (`HOST/PATH=` and `/PATH=` work too) |
 | `unilb -demo` | try it with built-in backends and traffic |
 | `unilb -init [BACKEND...]` | write a starter `config.yaml` |
 | `unilb -config FILE` | use another config file |
@@ -241,7 +278,8 @@ token, send `Authorization: Bearer <token>`.
 
 | Request | What it does |
 |---|---|
-| `GET /backends` | health, weight, scale, traffic share and stats of every backend |
+| `GET /backends` | health, weight, scale, share of its route's traffic, and stats of every backend |
+| `GET /routes` | which names and paths go to which backends |
 | `PUT /backends/{name}/weight` `{"weight": 0}` | change a weight live (0 = drain) |
 | `PUT /backends/{name}/lock` `{"locked": true}` | keep the control plane away from a backend |
 | `GET /control` | mode, pending suggestions, history, vetoes |
@@ -284,7 +322,7 @@ audit and a container smoke test.
 cmd/unilb           the program
 cmd/testbackend     a fake backend (-delay simulates a slow machine)
 cmd/advisor-eval    the advisor benchmark
-internal/proxy      forwarding, retries, timeouts and limits
+internal/proxy      routing, forwarding, retries, timeouts and limits
 internal/balancer   backends, stats, algorithms
 internal/health     active and passive health checks
 internal/control    advisors (rules, Ollama), verification, guardrails, modes
@@ -304,7 +342,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change, and
 - [x] Dashboard, plain-English policies, advisor benchmark
 - [x] Container image, Compose, systemd, Kubernetes, signed releases
 - [x] Hardening: timeouts, upload limits, DNS-rebinding protection, access log
-- [ ] Routing by domain and path: one address per app
+- [x] Routing by domain and path: one address per app
 - [ ] Access control: LAN-only apps, password protection
 - [ ] HTTPS with a local certificate authority
 - [ ] Saved settings, config reload, Prometheus metrics

@@ -40,6 +40,7 @@ type Observation struct {
 // BackendView is one backend as the advisor sees it.
 type BackendView struct {
 	Name     string `json:"name"`
+	Route    string `json:"route,omitempty"`    // the app it serves; backends are only compared within a route
 	Platform string `json:"platform,omitempty"` // e.g. "cloud", "vm", "lan", "home" (from config)
 	Notes    string `json:"notes,omitempty"`    // free text from the operator, e.g. "friend's laptop"
 	Healthy  bool   `json:"healthy"`
@@ -176,10 +177,10 @@ func Verify(b BackendView, s Suggestion, th Thresholds, policySet bool) error {
 // medianLatencyOfOthers returns the median latency of the healthy backends
 // other than `except` that handled at least minRequests in the window.
 // (The median is the middle value, so one extreme backend can't skew it.)
-func medianLatencyOfOthers(backends []BackendView, except string, minRequests int64) (float64, bool) {
+func medianLatencyOfOthers(backends []BackendView, except, route string, minRequests int64) (float64, bool) {
 	var lat []float64
 	for _, b := range backends {
-		if b.Name != except && b.Healthy && b.Requests >= minRequests && b.AvgLatencyMs > 0 {
+		if b.Name != except && b.Route == route && b.Healthy && b.Requests >= minRequests && b.AvgLatencyMs > 0 {
 			lat = append(lat, b.AvgLatencyMs)
 		}
 	}

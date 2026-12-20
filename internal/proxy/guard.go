@@ -123,6 +123,7 @@ type responseWriter struct {
 
 	status  int
 	bytes   int64
+	route   string
 	backend string
 }
 

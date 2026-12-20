@@ -17,6 +17,13 @@ type Backend struct {
 	Platform string
 	Notes    string
 
+	// Route is the name of the route this backend serves ("" = the
+	// catch-all). Shares and comparisons are made within a route: a photo
+	// server is never compared with a NAS. HealthPath is the page health
+	// checks ask for ("" = the global one). Both are set once at startup.
+	Route      string
+	HealthPath string
+
 	// healthy is read by every request (many goroutines at once) and written
 	// by the health checker. atomic.Bool makes those reads and writes safe
 	// without a lock: each one is a single, indivisible CPU operation.
@@ -64,19 +71,20 @@ func (b *Backend) SetScale(pct int) { b.scale.Store(int64(min(max(pct, 1), 100))
 // EffectiveWeight is what the algorithms actually use: weight x scale.
 func (b *Backend) EffectiveWeight() int { return b.Weight() * b.Scale() }
 
-// Shares returns the percentage of traffic each healthy backend should get
-// right now, based on effective weights. Unhealthy backends get 0.
+// Shares returns the percentage of its route's traffic each healthy backend
+// should get right now, based on effective weights. Unhealthy backends get 0.
+// With one route (the usual case) that's simply its share of all traffic.
 func Shares(backends []*Backend) map[*Backend]float64 {
-	total := 0
+	total := map[string]int{} // per route
 	for _, b := range backends {
 		if b.Healthy() {
-			total += b.EffectiveWeight()
+			total[b.Route] += b.EffectiveWeight()
 		}
 	}
 	out := make(map[*Backend]float64, len(backends))
 	for _, b := range backends {
-		if b.Healthy() && total > 0 {
-			out[b] = 100 * float64(b.EffectiveWeight()) / float64(total)
+		if t := total[b.Route]; b.Healthy() && t > 0 {
+			out[b] = 100 * float64(b.EffectiveWeight()) / float64(t)
 		} else {
 			out[b] = 0
 		}

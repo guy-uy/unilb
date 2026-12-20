@@ -29,6 +29,7 @@ type App struct {
 	cfg      *config.Config
 	version  string
 	Backends []*balancer.Backend
+	Routes   []admin.RouteInfo
 	Control  *control.Controller
 
 	checker *health.Checker
@@ -47,23 +48,41 @@ type App struct {
 func New(cfg *config.Config, version string) (*App, error) {
 	a := &App{cfg: cfg, version: version, errs: make(chan error, 2)}
 
-	for _, bc := range cfg.Backends {
-		u, err := url.Parse(bc.URL)
-		if err != nil {
-			return nil, fmt.Errorf("backend %q: %w", bc.Name, err)
+	// The top-level backends are the catch-all route; each configured route
+	// is a group of its own, with its own balancer.
+	all := append([]config.Route{{Algorithm: cfg.Algorithm, Backends: cfg.Backends}}, cfg.Routes...)
+	var routes []proxy.Route
+	for i, rc := range all {
+		if len(rc.Backends) == 0 {
+			continue // no catch-all: requests matching no route get a 404
 		}
-		b := balancer.NewBackend(bc.Name, u, bc.WeightOrDefault())
-		b.Platform, b.Notes = bc.Platform, bc.Notes
-		a.Backends = append(a.Backends, b)
+		rt := proxy.Route{Name: rc.Name, Hosts: rc.Host, Path: rc.Path, StripPrefix: rc.StripPrefix}
+		for _, bc := range rc.Backends {
+			u, err := url.Parse(bc.URL)
+			if err != nil {
+				return nil, fmt.Errorf("backend %q: %w", bc.Name, err)
+			}
+			b := balancer.NewBackend(bc.Name, u, bc.WeightOrDefault())
+			b.Platform, b.Notes = bc.Platform, bc.Notes
+			if i > 0 {
+				b.Route, b.HealthPath = rc.Name, rc.HealthPath
+			}
+			rt.Backends = append(rt.Backends, b)
+			a.Backends = append(a.Backends, b)
+		}
+		var err error
+		if rt.Balancer, err = balancer.New(rc.Algorithm, rt.Backends); err != nil {
+			return nil, err
+		}
+		routes = append(routes, rt)
+		a.Routes = append(a.Routes, admin.RouteInfo{
+			Name: rt.Name, Hosts: rt.Hosts, Path: rt.Path, StripPrefix: rt.StripPrefix, Backends: names(rt.Backends),
+		})
 	}
 
 	a.checker = health.NewChecker(a.Backends, cfg.HealthCheck)
-	algo, err := balancer.New(cfg.Algorithm, a.Backends)
-	if err != nil {
-		return nil, err
-	}
 	a.proxy = &http.Server{
-		Handler: proxy.New(algo, a.Backends, proxy.Options{
+		Handler: proxy.NewRouter(routes, proxy.Options{
 			MaxAttempts:     cfg.Proxy.MaxAttempts,
 			ConnectTimeout:  cfg.Proxy.ConnectTimeout,
 			ResponseTimeout: max(cfg.Proxy.ResponseTimeout, 0), // negative = no limit
@@ -96,7 +115,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 
 	a.admin = &http.Server{
 		Handler: admin.NewHandler(a.Backends, a.Control, admin.Options{
-			Version: version, Token: cfg.Admin.Token, AllowedHosts: cfg.Admin.AllowedHosts,
+			Version: version, Token: cfg.Admin.Token, AllowedHosts: cfg.Admin.AllowedHosts, Routes: a.Routes,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -146,6 +165,14 @@ func (a *App) Start(ctx context.Context) error {
 		log.Printf("WARNING: the admin API on %s has no token (admin.insecure is set)", a.cfg.Admin.Listen)
 	}
 	return nil
+}
+
+func names(backends []*balancer.Backend) []string {
+	out := make([]string, len(backends))
+	for i, b := range backends {
+		out[i] = b.Name
+	}
+	return out
 }
 
 func (a *App) goRun(f func()) {

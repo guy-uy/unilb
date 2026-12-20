@@ -140,27 +140,44 @@ function median(xs) {
   const m = Math.floor(s.length / 2);
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
-// The same definitions the control plane uses: failing >= 20% errors, slow > 3x the others.
+// The same definitions the control plane uses: failing >= 20% errors, slow > 3x
+// the others of its route (a photo server isn't compared with a NAS).
 function statusOf(b) {
   if (!b.healthy) return { level: "critical", label: "Down" };
   const r = recent(b.name);
   if (r.requests >= 10 && r.errorRate >= 0.2) return { level: "critical", label: "Failing" };
-  const others = state.backends.filter((o) => o.name !== b.name && o.healthy && o.stats.avg_latency_ms > 0).map((o) => o.stats.avg_latency_ms);
+  const others = state.backends.filter((o) => o.name !== b.name && (o.route || "") === (b.route || "") && o.healthy && o.stats.avg_latency_ms > 0).map((o) => o.stats.avg_latency_ms);
   const med = median(others);
   if (med > 0 && b.stats.avg_latency_ms > 3 * med) return { level: "serious", label: "Slow" };
   if (b.scale < 100) return { level: "warning", label: "Turned down" };
   return { level: "good", label: "Healthy" };
 }
-// Traffic shares exactly as the server computes them: weight x scale,
-// over the healthy backends. `override` previews a suggestion.
+// Traffic shares exactly as the server computes them: weight x scale, over
+// the healthy backends of the same route. `override` previews a suggestion.
 function sharesWith(override) {
   const eff = state.backends.map((b) => {
     const scale = override && override.backend === b.name ? override.to_scale : b.scale;
     return b.healthy ? b.weight * scale : 0;
   });
-  const total = eff.reduce((a, b) => a + b, 0);
-  return new Map(state.backends.map((b, i) => [b.name, total > 0 ? (100 * eff[i]) / total : 0]));
+  const totals = new Map();
+  state.backends.forEach((b, i) => totals.set(b.route || "", (totals.get(b.route || "") || 0) + eff[i]));
+  return new Map(state.backends.map((b, i) => {
+    const total = totals.get(b.route || "");
+    return [b.name, total > 0 ? (100 * eff[i]) / total : 0];
+  }));
 }
+// With routes, each route's shares add up to 100%. On the flow, a ribbon is
+// as wide as its share of ALL traffic: its share of its route, times the
+// route's part of the requests right now (split evenly while it's quiet).
+const routeOf = (b) => b.route || "";
+const multiRoute = () => new Set(state.backends.map(routeOf)).size > 1;
+function routeFractions() {
+  const rps = new Map();
+  for (const b of state.backends) rps.set(routeOf(b), (rps.get(routeOf(b)) || 0) + (b.healthy ? recent(b.name).rps : 0));
+  const total = [...rps.values()].reduce((a, v) => a + v, 0);
+  return new Map([...rps].map(([k, v]) => [k, total > 0 ? v / total : 1 / rps.size]));
+}
+const routeLabel = (b) => b.route || "other addresses";
 const fmtMs = (ms) => (ms >= 1000 ? (ms / 1000).toFixed(1) + " s" : ms > 0 && ms < 1 ? "<1 ms" : Math.round(ms) + " ms");
 const fmtRate = (n) => (n >= 100 ? String(Math.round(n)) : n >= 10 ? n.toFixed(1) : n.toFixed(2));
 const fmtPct = (n) => (n > 0 && n < 1 ? "<1%" : Math.round(n) + "%");
@@ -291,33 +308,37 @@ function renderFlow() {
   if (flow.key !== key) { buildFlow(); flow.key = key; }
   const pending = new Map((state.control?.mode === "suggest" ? state.control.pending : []).map((p) => [p.backend, p]));
   const preview = state.preview ? sharesWith(state.preview) : null;
+  const fractions = routeFractions();
+  const several = multiRoute();
   let total = 0;
   for (const b of state.backends) {
     const r = flow.nodes.get(b.name);
     const st = statusOf(b);
     const rate = recent(b.name);
     total += rate.rps;
-    r.share_ = b.share_percent;
+    const frac = fractions.get(routeOf(b));
+    r.share_ = b.share_percent * frac; // the ribbon's width: share of all traffic
     r.rps = b.healthy ? rate.rps : 0;
     r.err = rate.errorRate;
     r.color = ribbonClass[st.level];
     r.down = !b.healthy;
-    r.previewShare = preview ? preview.get(b.name) : null;
+    r.previewShare = preview ? preview.get(b.name) * frac : null;
+    const previewInRoute = preview ? preview.get(b.name) : null;
 
     setAttr(r.ribbon, "fill", `url(#g-${r.color})`);
     r.dot.style.fill = `var(--${st.level})`;
-    const bits = [flow.W < 640 ? null : b.platform, st.level === "good" ? null : st.label.toLowerCase(),
+    const bits = [several ? clip(routeLabel(b), 18) : null, flow.W < 640 || several ? null : b.platform, st.level === "good" ? null : st.label.toLowerCase(),
       r.down ? null : b.stats.avg_latency_ms > 0 ? fmtMs(b.stats.avg_latency_ms) : null,
       r.down || !rate.ready ? null : fmtRate(rate.rps) + "/s"];
     setText(r.sub, bits.filter(Boolean).join(" · "));
     // Only call it a change when the number you'd read changes ("17% → 17%" is noise).
-    const changes = preview && fmtPct(r.previewShare) !== fmtPct(b.share_percent);
+    const changes = preview && fmtPct(previewInRoute) !== fmtPct(b.share_percent);
     // "8% → 9%" is wider than "8%": shorten long names to make room.
     setText(r.name, clip(b.name, changes ? 14 : 22) + (b.locked ? "  · locked" : ""));
-    setText(r.share, changes ? `${fmtPct(b.share_percent)} → ${fmtPct(r.previewShare)}` : fmtPct(b.share_percent));
+    setText(r.share, changes ? `${fmtPct(b.share_percent)} → ${fmtPct(previewInRoute)}` : fmtPct(b.share_percent));
     setAttr(r.share, "class", "share" + (changes ? " preview" : ""));
     setAttr(r.g, "class", "node" + (state.selected === b.name ? " selected" : "") + (r.down ? " down" : ""));
-    setAttr(r.g, "aria-label", `${b.name}: ${st.label}, ${fmtPct(b.share_percent)} of traffic`);
+    setAttr(r.g, "aria-label", `${b.name}: ${st.label}, ${fmtPct(b.share_percent)} of ${several ? routeLabel(b) + " " : ""}traffic`);
 
     // The AI's mark on the node: a waiting suggestion, or a scale it applied.
     const p = pending.get(b.name);
@@ -341,7 +362,8 @@ function ribbonTip(name) {
   const b = state.backends.find((x) => x.name === name);
   if (!b) return "";
   const r = recent(name);
-  return `${name}: ${fmtPct(b.share_percent)} of traffic · ${fmtRate(r.rps)} req/s · ${(r.errorRate * 100).toFixed(1)}% errors`;
+  const of = multiRoute() ? `of ${routeLabel(b)} traffic` : "of traffic";
+  return `${name}: ${fmtPct(b.share_percent)} ${of} · ${fmtRate(r.rps)} req/s · ${(r.errorRate * 100).toFixed(1)}% errors`;
 }
 
 // Where everything sits for the current (tweened) values.
@@ -631,6 +653,7 @@ function buildTable() {
     const r = {
       chip: el("span"),
       platform: el("span", { class: "tag" }),
+      route: el("span", { class: "tag route", title: "The address this backend serves" }),
       notes: el("span", { class: "notes" }),
       fill: el("div", { class: "share-fill" }),
       shareLabel: el("span", { class: "share-label" }),
@@ -644,7 +667,7 @@ function buildTable() {
         onclick: (e) => { stop(e); act(() => api("PUT", `/backends/${encodeURIComponent(name)}/lock`, { locked: !current().locked })); } }),
     };
     r.tr = el("tr", { onclick: () => select(name) },
-      el("td", {}, el("span", { class: "name" }, name), el("div", { class: "under-name" }, r.chip, r.platform), r.notes),
+      el("td", {}, el("span", { class: "name" }, name), el("div", { class: "under-name" }, r.chip, r.route, r.platform), r.notes),
       el("td", {}, el("div", { class: "share-bar" }, el("div", { class: "share-track" }, r.fill), r.shareLabel), r.scale),
       el("td", {}, el("div", { class: "spark-wrap" }, r.spark.s, r.latency)),
       el("td", { class: "num" }, r.rate, r.errors),
@@ -670,6 +693,8 @@ function renderTable() {
     if (r.chip.dataset.key !== chipKey) { r.chip.replaceChildren(chip(st)); r.chip.dataset.key = chipKey; }
     setText(r.platform, b.platform || "");
     r.platform.hidden = !b.platform;
+    setText(r.route, routeLabel(b));
+    r.route.hidden = !multiRoute();
     setText(r.notes, b.notes || "");
     setAttr(r.notes, "title", b.notes || "");
     r.notes.hidden = !b.notes;

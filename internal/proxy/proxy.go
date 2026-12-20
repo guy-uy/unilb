@@ -46,10 +46,20 @@ type Options struct {
 	OnFailure func(*balancer.Backend)
 }
 
+// Route is one group of backends and the requests it takes (see route.go).
+type Route struct {
+	Name        string
+	Hosts       []string // "photos.home.lan", "*.home.lan"; empty = any host
+	Path        string   // a prefix like "/api"; "" = any path
+	StripPrefix bool     // forward /api/users as /users
+	Balancer    balancer.Balancer
+	Backends    []*balancer.Backend
+}
+
 // Handler is an http.Handler: anything with a ServeHTTP method can serve web requests.
 type Handler struct {
-	balancer balancer.Balancer
-	opts     Options
+	routes []*Route
+	opts   Options
 
 	// One ReverseProxy per backend. Each one has its target baked in, and
 	// its own Transport (connection settings), so later a cloud backend can
@@ -57,18 +67,27 @@ type Handler struct {
 	proxies map[*balancer.Backend]*httputil.ReverseProxy
 }
 
-// New builds a Handler. It only depends on the Balancer interface,
-// so any algorithm can be plugged in.
+// New builds a Handler that sends every request to these backends. It only
+// depends on the Balancer interface, so any algorithm can be plugged in.
 func New(b balancer.Balancer, backends []*balancer.Backend, opts Options) *Handler {
+	return NewRouter([]Route{{Balancer: b, Backends: backends}}, opts)
+}
+
+// NewRouter builds a Handler that first picks a route for each request.
+func NewRouter(routes []Route, opts Options) *Handler {
 	if opts.MaxAttempts < 1 {
 		opts.MaxAttempts = 1
 	}
 	if opts.ConnectTimeout == 0 {
 		opts.ConnectTimeout = 2 * time.Second
 	}
-	h := &Handler{balancer: b, opts: opts, proxies: make(map[*balancer.Backend]*httputil.ReverseProxy)}
-	for _, be := range backends {
-		h.proxies[be] = h.newReverseProxy(be)
+	h := &Handler{opts: opts, proxies: make(map[*balancer.Backend]*httputil.ReverseProxy)}
+	for i := range routes {
+		rt := &routes[i]
+		h.routes = append(h.routes, rt)
+		for _, be := range rt.Backends {
+			h.proxies[be] = h.newReverseProxy(be, rt)
+		}
 	}
 	return h
 }
@@ -89,7 +108,7 @@ type attempt struct {
 	serverError bool  // the backend answered, but with a 5xx status
 }
 
-func (h *Handler) newReverseProxy(be *balancer.Backend) *httputil.ReverseProxy {
+func (h *Handler) newReverseProxy(be *balancer.Backend, rt *Route) *httputil.ReverseProxy {
 	// Start from Go's default connection settings, then adjust them.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	// The default is 30s, far too long to wait before trying another backend.
@@ -108,6 +127,9 @@ func (h *Handler) newReverseProxy(be *balancer.Backend) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(r *httputil.ProxyRequest) {
+			if rt.StripPrefix {
+				stripPrefix(r.Out.URL, rt.Path) // before SetURL, which adds the backend's own path
+			}
 			r.SetURL(be.URL)  // send it to this backend
 			r.SetXForwarded() // X-Forwarded-For/-Host/-Proto: the backend learns who really asked
 			// Keep the Host the client asked for (shop.example.com), like Caddy and
@@ -185,9 +207,23 @@ func (h *Handler) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		r.Body = body
 	}
 
+	// Which app is this for? Paths with "/../" are refused first: matching
+	// "/public/../admin" as /public while the app reads /admin would let a
+	// request slip past a route's rules.
+	if hasDotSegment(r.URL.Path) {
+		refuseDotSegments(w, r)
+		return
+	}
+	rt := h.match(r)
+	if rt == nil {
+		http.Error(w, "no app is set up at this address", http.StatusNotFound)
+		return
+	}
+	w.route = rt.Name
+
 	var tried []*balancer.Backend
 	for n := 1; n <= h.opts.MaxAttempts; n++ {
-		be := h.balancer.Next(tried...) // never pick a backend that already failed this request
+		be := rt.Balancer.Next(tried...) // never pick a backend that already failed this request
 		if be == nil {
 			break
 		}
@@ -324,6 +360,7 @@ func logAccess(w *responseWriter, r *http.Request, start time.Time) {
 		slog.Int("status", status),
 		slog.Int64("bytes", w.bytes),
 		slog.Float64("ms", float64(time.Since(start).Microseconds())/1000),
+		slog.String("route", w.route),
 		slog.String("backend", w.backend),
 	)
 }

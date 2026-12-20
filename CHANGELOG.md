@@ -17,6 +17,16 @@ The first release. Everything below is new.
   when one can't be reached; a POST is never sent twice.
 - Live weights and locks through the admin API, without a restart.
 
+### Routing
+- One address per app: routes match a host name (exact or `*.wildcard`)
+  and/or a path prefix, each with its own backends, balancer, health page
+  and optional prefix stripping. The most specific match wins.
+- `-route HOST=BACKEND` on the command line; `unilb -init` writes routes.
+- Shares and the AI's comparisons are made within a route; the dashboard
+  shows each backend's address and sizes ribbons by real traffic.
+- `GET /routes` in the admin API. Paths with `.` or `..` segments are
+  redirected or refused, so they can't slip past a route.
+
 ### Control plane
 - Advisors: built-in rules, or a local model through Ollama with a fallback
   to the rules.

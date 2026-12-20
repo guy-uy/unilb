@@ -5,6 +5,7 @@
 // plane (and later the AI) does, a human can always see it and override it here.
 //
 //	GET  /backends                         -> every backend with its stats
+//	GET  /routes                           -> which addresses go to which backends
 //	PUT  /backends/{name}/weight           -> change a weight    {"weight": 2}
 //	PUT  /backends/{name}/lock             -> lock / unlock      {"locked": true}
 //	GET  /control                          -> mode, pending suggestions, history
@@ -41,14 +42,24 @@ import (
 type BackendInfo struct {
 	Name         string            `json:"name"`
 	URL          string            `json:"url"`
+	Route        string            `json:"route,omitempty"` // "" = the catch-all
 	Platform     string            `json:"platform,omitempty"`
 	Notes        string            `json:"notes,omitempty"`
 	Healthy      bool              `json:"healthy"`
 	Locked       bool              `json:"locked"`
 	Weight       int               `json:"weight"`        // set by you
 	Scale        int               `json:"scale"`         // set by the control plane, %
-	SharePercent float64           `json:"share_percent"` // % of traffic it gets right now
+	SharePercent float64           `json:"share_percent"` // % of its route's traffic it gets right now
 	Stats        balancer.Snapshot `json:"stats"`
+}
+
+// RouteInfo describes one route for the API: what it matches, where it sends.
+type RouteInfo struct {
+	Name        string   `json:"name"`            // "" = the catch-all
+	Hosts       []string `json:"hosts,omitempty"` // empty = any host
+	Path        string   `json:"path,omitempty"`  // empty = any path
+	StripPrefix bool     `json:"strip_prefix,omitempty"`
+	Backends    []string `json:"backends"`
 }
 
 // uiFiles is the web dashboard. go:embed copies these files INTO the
@@ -65,6 +76,9 @@ type Options struct {
 	// AllowedHosts are extra names the dashboard may be reached by when
 	// there's no token (see checkHost).
 	AllowedHosts []string
+
+	// Routes are shown by GET /routes.
+	Routes []RouteInfo
 }
 
 // NewHandler returns the admin API as an http.Handler.
@@ -92,6 +106,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			out = append(out, BackendInfo{
 				Name:         b.Name,
 				URL:          b.URL.String(),
+				Route:        b.Route,
 				Platform:     b.Platform,
 				Notes:        b.Notes,
 				Healthy:      b.Healthy(),
@@ -103,6 +118,14 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			})
 		}
 		writeJSON(w, http.StatusOK, out)
+	})
+
+	mux.HandleFunc("GET /routes", func(w http.ResponseWriter, r *http.Request) {
+		routes := opts.Routes
+		if routes == nil {
+			routes = []RouteInfo{} // [] in JSON, not null
+		}
+		writeJSON(w, http.StatusOK, routes)
 	})
 
 	// {name} is a wildcard: /backends/server-2/weight gives name = "server-2".

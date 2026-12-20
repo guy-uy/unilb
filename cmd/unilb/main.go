@@ -2,6 +2,7 @@
 //
 //	unilb http://10.0.0.5:3000 http://10.0.0.6:3000   balance these, no file needed
 //	unilb -demo                                        try it with built-in backends
+//	unilb -route photos.lan=10.0.0.5:2283 -route ...    one address per app
 //	unilb -init localhost:3000                         write a starter config.yaml to edit
 //	unilb -config config.yaml                          everything from a file
 //	unilb -version                                     print the version
@@ -43,6 +44,12 @@ func main() {
 	listen := flag.String("listen", "", "address for the proxy, e.g. :80 (default :8080)")
 	healthPath := flag.String("health", "", "path the health check asks for (default / for backends given here, /health in a config file)")
 	accessLog := flag.Bool("access-log", false, "log every request (or log.access: true in the config file)")
+	var routes []config.Route
+	flag.Func("route", "send a host or path to its own backends, e.g. photos.home.lan=192.168.1.20:2283 (repeat for each app)", func(s string) error {
+		r, err := config.ParseRoute(s)
+		routes = append(routes, r)
+		return err
+	})
 	initMode := flag.Bool("init", false, "write a starter config file (with the backends given, if any) and exit")
 	demoMode := flag.Bool("demo", false, "run three built-in demo backends and send them some traffic")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -61,20 +68,20 @@ func main() {
 	defer stop()
 
 	// Backends from the command line: "unilb host:port name=http://host:port ..."
-	o := config.Overrides{Listen: *listen, HealthPath: *healthPath, AccessLog: *accessLog}
+	o := config.Overrides{Listen: *listen, HealthPath: *healthPath, AccessLog: *accessLog, Routes: routes}
 	if args := flag.Args(); len(args) > 0 {
 		o.Backends = config.ParseBackends(strings.Join(args, ","))
 	}
 	if *initMode {
-		if err := config.WriteStarter(*configPath, o.Backends); err != nil {
+		if err := config.WriteStarter(*configPath, o.Backends, o.Routes); err != nil {
 			log.Fatal(err)
 		}
 		fmt.Printf("Wrote %s. Edit it, then start UniLB in this folder with:  unilb\n", *configPath)
 		return
 	}
 	if *demoMode {
-		if len(o.Backends) > 0 {
-			log.Fatal("-demo brings its own backends: leave out the URLs")
+		if len(o.Backends) > 0 || len(o.Routes) > 0 {
+			log.Fatal("-demo brings its own backends: leave out the URLs and routes")
 		}
 		backends, err := demo.Backends(ctx)
 		if err != nil {
@@ -156,6 +163,7 @@ func usage() {
 
 Usage:
   unilb [flags] BACKEND...        balance traffic across these backends
+  unilb -route HOST=BACKEND ...    one address per app (HOST/PATH=... or /PATH=... too)
   unilb -demo                     try it with three built-in backends
   unilb -init [BACKEND...]        write a starter config.yaml to edit
   unilb                           start from config.yaml in this folder
@@ -187,12 +195,35 @@ func banner(cfg *config.Config, proxyURL, adminURL string, demoMode bool) {
   Dashboard   %s%s
   Backends    %d, %s
   AI          %s
-`, fullVersion(), proxyURL, adminURL, lock, len(cfg.Backends), strings.ReplaceAll(cfg.Algorithm, "_", " "), ai)
+`, fullVersion(), proxyURL, adminURL, lock, backendCount(cfg), strings.ReplaceAll(cfg.Algorithm, "_", " "), ai)
+	for i, r := range cfg.Routes {
+		label := "Routes"
+		if i > 0 {
+			label = ""
+		}
+		var names []string
+		for _, b := range r.Backends {
+			names = append(names, b.Name)
+		}
+		fmt.Fprintf(os.Stderr, "  %-11s %s -> %s\n", label, r.Name, strings.Join(names, ", "))
+	}
+	if len(cfg.Routes) > 0 && len(cfg.Backends) == 0 {
+		fmt.Fprintf(os.Stderr, "  %-11s anything else gets a 404\n", "")
+	}
 	if demoMode {
 		fmt.Fprintln(os.Stderr, "\n  Demo: sending about 12 requests a second. Open the dashboard!")
 	}
 	fmt.Fprintln(os.Stderr, "\n  Press Ctrl+C to stop.")
 	fmt.Fprintln(os.Stderr)
+}
+
+// backendCount counts the backends of every route.
+func backendCount(cfg *config.Config) int {
+	n := len(cfg.Backends)
+	for _, r := range cfg.Routes {
+		n += len(r.Backends)
+	}
+	return n
 }
 
 // displayURL turns a listen address into a link that works in a browser:
