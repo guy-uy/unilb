@@ -127,9 +127,20 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if *demoMode {
-		cfg.Algorithm = "weighted_round_robin" // so cloud-vm's weight 2 shows
+	// tweak is what UniLB changes on top of the config, at start and on
+	// every reload.
+	tweak := func(cfg *config.Config) *config.Config {
+		if *demoMode {
+			cfg.Algorithm = "weighted_round_robin" // so cloud-vm's weight 2 shows
+		}
+		cfg.Ephemeral = *demoMode // the demo's backends shouldn't leave saved settings behind
+		if *demoMode && cfg.HTTPS.Enabled() {
+			off := false
+			cfg.HTTPS.Redirect = &off // the demo's own traffic uses plain HTTP
+		}
+		return cfg
 	}
+	cfg = tweak(cfg)
 	if *healthcheck {
 		os.Exit(checkHealth(cfg.Admin.Listen))
 	}
@@ -145,15 +156,18 @@ func main() {
 	log.Printf("time zone: %s (%s), local time %s: policy hours use this clock",
 		cmp.Or(os.Getenv("TZ"), "system default"), zone, time.Now().Format("15:04"))
 
-	cfg.Ephemeral = *demoMode // the demo's backends shouldn't leave saved settings behind
-	if *demoMode && cfg.HTTPS.Enabled() {
-		off := false
-		cfg.HTTPS.Redirect = &off // the demo's own traffic uses plain HTTP
-	}
 	lb, err := app.New(cfg, fullVersion())
 	if err != nil {
 		log.Fatal(err)
 	}
+	// The runner swaps in a new configuration without closing the ports.
+	runner := app.NewRunner(ctx, lb, func() (*config.Config, error) {
+		cfg, err := config.LoadWith(*configPath, o)
+		if err != nil {
+			return nil, err
+		}
+		return tweak(cfg), nil
+	})
 	if err := lb.Start(ctx); err != nil {
 		log.Fatal(err)
 	}
@@ -164,18 +178,33 @@ func main() {
 	if *demoMode {
 		go demo.Traffic(ctx, proxyURL, 12)
 	}
+	// Saving the config file applies it: no restart needed.
+	if _, err := os.Stat(*configPath); err == nil && !*demoMode {
+		go runner.Watch(ctx, *configPath, 2*time.Second)
+	}
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP) // the usual "reload" signal; never sent on Windows
 
 	exitCode := 0
-	select {
-	case <-ctx.Done():
-		log.Println("shutting down: finishing requests in flight (up to 15s)...")
-	case err := <-lb.Errors():
-		log.Printf("fatal: %v", err)
-		exitCode = 1
+wait:
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("shutting down: finishing requests in flight (up to 15s)...")
+			break wait
+		case <-hup:
+			if err := runner.Reload(); err != nil {
+				log.Printf("config: %v", err)
+			}
+		case err := <-runner.Errors():
+			log.Printf("fatal: %v", err)
+			exitCode = 1
+			break wait
+		}
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := lb.Shutdown(shutdownCtx); err != nil {
+	if err := runner.Shutdown(shutdownCtx); err != nil {
 		log.Printf("shutdown: %v", err)
 	}
 	log.Println("bye")

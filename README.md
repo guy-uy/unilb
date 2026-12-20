@@ -260,6 +260,17 @@ scrape_configs:
 Prometheus on another machine needs the admin port reachable there:
 `admin.listen: ":9090"` plus a token, as for the dashboard.
 
+### Change the config while it runs
+
+Edit `config.yaml` and save: within a few seconds UniLB applies it. Add an
+app, change a weight, turn on HTTPS: the ports stay open, requests in
+flight finish on the old settings, and backends you didn't touch keep
+their health and stats. A config with a mistake is refused, with the
+reason in the log, and the running one keeps working. You can also reload
+by hand: `kill -HUP <pid>`, `systemctl reload unilb`, or `POST /reload` on
+the admin API. Moving UniLB to another port is the one thing that still
+needs a restart if the new port is taken.
+
 ### Keep it running
 
 | Setup | Guide |
@@ -362,6 +373,7 @@ token, send `Authorization: Bearer <token>`.
 | `GET /backends` | health, weight, scale, share of its route's traffic, and stats of every backend |
 | `GET /routes` | which names and paths go to which backends |
 | `GET /metrics` | numbers for Prometheus (see above) |
+| `POST /reload` | read the config file again (saving it does this too) |
 | `PUT /backends/{name}/weight` `{"weight": 0}` | change a weight live (0 = drain) |
 | `PUT /backends/{name}/lock` `{"locked": true}` | keep the control plane away from a backend |
 | `GET /control` | mode, pending suggestions, history, vetoes |
@@ -430,5 +442,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change, and
 - [x] Routing by domain and path: one address per app
 - [x] Access control: LAN-only apps, password protection
 - [x] HTTPS with a local certificate authority
-- [ ] Saved settings, config reload, Prometheus metrics
+- [x] Saved settings, live config reload, Prometheus metrics
 - [ ] Docker auto-discovery

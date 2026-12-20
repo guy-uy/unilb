@@ -7,6 +7,7 @@
 //	GET  /backends                         -> every backend with its stats
 //	GET  /routes                           -> which addresses go to which backends
 //	GET  /metrics                          -> numbers for Prometheus
+//	POST /reload                           -> read the config file again
 //	PUT  /backends/{name}/weight           -> change a weight    {"weight": 2}
 //	PUT  /backends/{name}/lock             -> lock / unlock      {"locked": true}
 //	GET  /control                          -> mode, pending suggestions, history
@@ -93,6 +94,9 @@ type Options struct {
 	// OnChange is called after a weight, lock, mode or policy changes
 	// (UniLB saves them, so a restart keeps them).
 	OnChange func()
+
+	// Reload reads the config file again, for POST /reload.
+	Reload func() error
 }
 
 // NewHandler returns the admin API as an http.Handler.
@@ -139,6 +143,17 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			opts.OnChange()
 		}
 	}
+	mux.HandleFunc("POST /reload", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Reload == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := opts.Reload(); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"reloaded": true})
+	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
 		if opts.Metrics == nil {
 			http.NotFound(w, r)

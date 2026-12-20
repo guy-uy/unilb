@@ -143,6 +143,12 @@ kubectl -n unilb apply -f deploy/kubernetes/unilb.yaml
 kubectl -n unilb port-forward deploy/unilb 9090    # dashboard
 ```
 
+To change the config, edit the ConfigMap and `kubectl apply` it: no
+rollout needed. Kubernetes updates the mounted file within about a minute,
+and UniLB applies it on its own (see "Change the config while it runs" in
+the README). Keep it mounted as a folder, as here: a `subPath` mount never
+receives updates.
+
 It runs **one replica**. The control plane keeps its pending suggestions and
 history in memory, so two replicas would make separate decisions. Sharing that
 state between replicas is on the roadmap.

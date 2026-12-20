@@ -12,7 +12,7 @@ import (
 
 // restoreState brings back what you changed on the dashboard before the
 // last restart (see the state package for who wins against the file).
-func (a *App) restoreState() {
+func (a *App) restoreState(logIt bool) {
 	if a.cfg.Ephemeral {
 		return // the demo leaves nothing behind
 	}
@@ -45,7 +45,7 @@ func (a *App) restoreState() {
 		a.Control.SetPolicy(p)
 		restored = append(restored, "AI policy")
 	}
-	if len(restored) > 0 {
+	if len(restored) > 0 && logIt {
 		log.Printf("restored your changes from %s: %s (a change to the same setting in the config file wins)",
 			a.statePath, strings.Join(restored, ", "))
 	}

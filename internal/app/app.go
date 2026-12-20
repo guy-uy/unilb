@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/guy-uy/unilb/internal/access"
@@ -53,6 +54,9 @@ type App struct {
 	stateMu    sync.Mutex
 
 	proxyLn, adminLn, httpsLn net.Listener
+	ports                     map[string]*sharedListener // "proxy", "admin", "https"
+	owned                     map[*sharedListener]bool   // ports to close at Shutdown
+	reloader                  atomic.Pointer[func() error]
 	started                   time.Time
 	cancel                    context.CancelFunc
 	errs                      chan error     // a server that stopped unexpectedly
@@ -60,8 +64,17 @@ type App struct {
 }
 
 // New builds everything but starts nothing.
-func New(cfg *config.Config, version string) (*App, error) {
-	a := &App{cfg: cfg, version: version, errs: make(chan error, 3), started: time.Now(), fileWeight: map[string]int{}}
+func New(cfg *config.Config, version string) (*App, error) { return build(cfg, version, nil) }
+
+// build makes an App. On a reload, prev is the running one: backends that
+// didn't change are taken over, with their health, stats and AI scale.
+func build(cfg *config.Config, version string, prev *App) (*App, error) {
+	a := &App{cfg: cfg, version: version, errs: make(chan error, 3), started: time.Now(), fileWeight: map[string]int{},
+		ports: map[string]*sharedListener{}, owned: map[*sharedListener]bool{}}
+	if prev != nil {
+		a.errs, a.started = prev.errs, prev.started // one error channel and uptime across reloads
+		a.reloader.Store(prev.reloader.Load())
+	}
 
 	// The top-level backends are the catch-all route; each configured route
 	// is a group of its own, with its own balancer.
@@ -83,10 +96,15 @@ func New(cfg *config.Config, version string) (*App, error) {
 			}
 			b := balancer.NewBackend(bc.Name, u, bc.WeightOrDefault())
 			b.Platform, b.Notes = bc.Platform, bc.Notes
-			a.fileWeight[b.Name] = bc.WeightOrDefault()
 			if i > 0 {
 				b.Route, b.HealthPath = rc.Name, rc.HealthPath
 			}
+			if same := prev.sameBackend(b); same != nil {
+				b = same
+				b.SetWeight(bc.WeightOrDefault()) // restoreState puts back a saved weight
+				b.SetLocked(false)
+			}
+			a.fileWeight[b.Name] = bc.WeightOrDefault()
 			rt.Backends = append(rt.Backends, b)
 			a.Backends = append(a.Backends, b)
 		}
@@ -140,12 +158,12 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Policy:       cfg.Control.Policy,
 		FeedbackFile: cfg.Control.FeedbackFile,
 	})
-	a.restoreState()
+	a.restoreState(prev == nil)
 
 	a.admin = &http.Server{
 		Handler: admin.NewHandler(a.Backends, a.Control, admin.Options{
 			Version: version, Token: cfg.Admin.Token, AllowedHosts: cfg.Admin.AllowedHosts, Routes: a.Routes,
-			Metrics: a.writeMetrics, OnChange: a.saveState,
+			Metrics: a.writeMetrics, OnChange: a.saveState, Reload: a.reload,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -154,22 +172,50 @@ func New(cfg *config.Config, version string) (*App, error) {
 	return a, nil
 }
 
-// Start opens both ports and starts every background job. Errors like
+// Start opens the ports and starts every background job. Errors like
 // "port already in use" are returned here instead of crashing later.
-func (a *App) Start(ctx context.Context) error {
-	var err error
-	if a.proxyLn, err = net.Listen("tcp", a.cfg.Listen); err != nil {
-		return fmt.Errorf("load balancer port: %w", err)
+func (a *App) Start(ctx context.Context) error { return a.start(ctx, nil) }
+
+// start is Start; on a reload, prev's ports are taken over when their
+// address didn't change, so they never close.
+func (a *App) start(ctx context.Context, prev *App) error {
+	var opened, taken []*sharedListener
+	undo := func() {
+		for _, s := range opened {
+			s.Close()
+		}
+		for _, s := range taken { // give them back
+			prev.owned[s] = true
+		}
 	}
-	if a.adminLn, err = net.Listen("tcp", a.cfg.Admin.Listen); err != nil {
-		a.proxyLn.Close()
-		return fmt.Errorf("admin port: %w", err)
+	open := func(kind, addr, what string) (net.Listener, error) {
+		if prev != nil {
+			if s := prev.ports[kind]; s != nil && s.addr == addr {
+				delete(prev.owned, s)
+				taken = append(taken, s)
+				a.ports[kind], a.owned[s] = s, true
+				return s.view(), nil
+			}
+		}
+		s, err := listenShared(addr)
+		if err != nil {
+			undo()
+			return nil, fmt.Errorf("%s port: %w", what, err)
+		}
+		opened = append(opened, s)
+		a.ports[kind], a.owned[s] = s, true
+		return s.view(), nil
+	}
+	var err error
+	if a.proxyLn, err = open("proxy", a.cfg.Listen, "load balancer"); err != nil {
+		return err
+	}
+	if a.adminLn, err = open("admin", a.cfg.Admin.Listen, "admin"); err != nil {
+		return err
 	}
 	if a.https != nil {
-		if a.httpsLn, err = net.Listen("tcp", a.cfg.HTTPS.Listen); err != nil {
-			a.proxyLn.Close()
-			a.adminLn.Close()
-			return fmt.Errorf("https port: %w", err)
+		if a.httpsLn, err = open("https", a.cfg.HTTPS.Listen, "https"); err != nil {
+			return err
 		}
 	}
 
@@ -199,6 +245,9 @@ func (a *App) Start(ctx context.Context) error {
 		})
 	}
 
+	if prev != nil {
+		return nil // a reload: the Runner says what changed
+	}
 	plural := "s"
 	if len(a.Backends) == 1 {
 		plural = ""
@@ -256,7 +305,33 @@ func (a *App) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		err = errors.Join(err, ctx.Err())
 	}
+	for s := range a.owned { // ports handed to a newer App aren't in owned
+		s.Close()
+	}
 	return err
+}
+
+// sameBackend returns prev's backend that b replaces unchanged, or nil.
+// Anything different (address, route, health page, labels) makes a new one.
+func (prev *App) sameBackend(b *balancer.Backend) *balancer.Backend {
+	if prev == nil {
+		return nil
+	}
+	for _, old := range prev.Backends {
+		if old.Name == b.Name && old.URL.String() == b.URL.String() && old.Route == b.Route &&
+			old.HealthPath == b.HealthPath && old.Platform == b.Platform && old.Notes == b.Notes {
+			return old
+		}
+	}
+	return nil
+}
+
+// reload is POST /reload on the admin API.
+func (a *App) reload() error {
+	if f := a.reloader.Load(); f != nil {
+		return (*f)()
+	}
+	return errors.New("reload isn't available here")
 }
 
 // buildAdvisor creates the "brain" chosen in the config. It also returns

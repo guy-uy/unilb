@@ -17,6 +17,9 @@ After=network-online.target
 
 [Service]
 ExecStart=/usr/local/bin/unilb -config /etc/unilb/config.yaml
+# systemctl reload unilb: apply config changes without dropping anyone.
+# (Saving the file does the same on its own, within a few seconds.)
+ExecReload=/bin/kill -HUP $MAINPID
 # Secrets live in a root-only file, not in the config or this unit.
 EnvironmentFile=-/etc/unilb/env
 Restart=on-failure

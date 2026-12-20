@@ -64,6 +64,15 @@ The first release. Everything below is new.
   config file said when it was changed, so a later edit of that setting
   in the file wins. The AI's scale is not saved; `-demo` saves nothing.
 
+### Live config reload
+- Saving `config.yaml` applies it within a few seconds; so do SIGHUP,
+  `systemctl reload` and `POST /reload`. A new configuration is built and
+  started on the same ports (a shared accept loop hands connections to
+  whichever server is current), so no connection is refused; the old one
+  finishes its requests, and open WebSockets keep going. Unchanged
+  backends keep their health, stats and AI scale. A config with a mistake
+  is refused and the running one stays.
+
 ### Control plane
 - Advisors: built-in rules, or a local model through Ollama with a fallback
   to the rules.
