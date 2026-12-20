@@ -5,6 +5,9 @@
 // plane (and later the AI) does, a human can always see it and override it here.
 //
 //	GET  /backends                         -> every backend with its stats
+//	GET  /routes                           -> which addresses go to which backends
+//	GET  /metrics                          -> numbers for Prometheus
+//	POST /reload                           -> read the config file again
 //	PUT  /backends/{name}/weight           -> change a weight    {"weight": 2}
 //	PUT  /backends/{name}/lock             -> lock / unlock      {"locked": true}
 //	GET  /control                          -> mode, pending suggestions, history
@@ -25,6 +28,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -35,20 +39,35 @@ import (
 
 	"github.com/guy-uy/unilb/internal/balancer"
 	"github.com/guy-uy/unilb/internal/control"
+
+	"github.com/guy-uy/unilb/internal/access"
+	"github.com/guy-uy/unilb/internal/metrics"
 )
 
 // BackendInfo is what the API shows for one backend.
 type BackendInfo struct {
 	Name         string            `json:"name"`
 	URL          string            `json:"url"`
+	Route        string            `json:"route,omitempty"` // "" = the catch-all
 	Platform     string            `json:"platform,omitempty"`
 	Notes        string            `json:"notes,omitempty"`
 	Healthy      bool              `json:"healthy"`
 	Locked       bool              `json:"locked"`
 	Weight       int               `json:"weight"`        // set by you
 	Scale        int               `json:"scale"`         // set by the control plane, %
-	SharePercent float64           `json:"share_percent"` // % of traffic it gets right now
+	SharePercent float64           `json:"share_percent"` // % of its route's traffic it gets right now
 	Stats        balancer.Snapshot `json:"stats"`
+}
+
+// RouteInfo describes one route for the API: what it matches, where it sends.
+type RouteInfo struct {
+	Name        string   `json:"name"`            // "" = the catch-all
+	Hosts       []string `json:"hosts,omitempty"` // empty = any host
+	Path        string   `json:"path,omitempty"`  // empty = any path
+	StripPrefix bool     `json:"strip_prefix,omitempty"`
+	Backends    []string `json:"backends"`
+	Allow       string   `json:"allow"`           // who may connect: "any", "lan", ...
+	Users       []string `json:"users,omitempty"` // who may log in (names only)
 }
 
 // uiFiles is the web dashboard. go:embed copies these files INTO the
@@ -65,6 +84,19 @@ type Options struct {
 	// AllowedHosts are extra names the dashboard may be reached by when
 	// there's no token (see checkHost).
 	AllowedHosts []string
+
+	// Routes are shown by GET /routes.
+	Routes []RouteInfo
+
+	// Metrics writes the Prometheus metrics for GET /metrics.
+	Metrics func(io.Writer)
+
+	// OnChange is called after a weight, lock, mode or policy changes
+	// (UniLB saves them, so a restart keeps them).
+	OnChange func()
+
+	// Reload reads the config file again, for POST /reload.
+	Reload func() error
 }
 
 // NewHandler returns the admin API as an http.Handler.
@@ -92,6 +124,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			out = append(out, BackendInfo{
 				Name:         b.Name,
 				URL:          b.URL.String(),
+				Route:        b.Route,
 				Platform:     b.Platform,
 				Notes:        b.Notes,
 				Healthy:      b.Healthy(),
@@ -103,6 +136,38 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			})
 		}
 		writeJSON(w, http.StatusOK, out)
+	})
+
+	changed := func() {
+		if opts.OnChange != nil {
+			opts.OnChange()
+		}
+	}
+	mux.HandleFunc("POST /reload", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Reload == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := opts.Reload(); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"reloaded": true})
+	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		if opts.Metrics == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", metrics.ContentType)
+		opts.Metrics(w)
+	})
+	mux.HandleFunc("GET /routes", func(w http.ResponseWriter, r *http.Request) {
+		routes := opts.Routes
+		if routes == nil {
+			routes = []RouteInfo{} // [] in JSON, not null
+		}
+		writeJSON(w, http.StatusOK, routes)
 	})
 
 	// {name} is a wildcard: /backends/server-2/weight gives name = "server-2".
@@ -125,6 +190,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 		old := b.Weight()
 		b.SetWeight(*body.Weight)
 		log.Printf("admin: %s weight %d -> %d", b.Name, old, *body.Weight)
+		changed()
 		writeJSON(w, http.StatusOK, map[string]int{"old_weight": old, "weight": *body.Weight})
 	})
 
@@ -147,6 +213,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			b.SetScale(100)
 		}
 		log.Printf("admin: %s locked=%v", b.Name, *body.Locked)
+		changed()
 		writeJSON(w, http.StatusOK, map[string]any{"name": b.Name, "locked": b.Locked(), "scale": b.Scale()})
 	})
 
@@ -168,6 +235,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			return
 		}
 		ctrl.SetMode(mode)
+		changed()
 		writeJSON(w, http.StatusOK, map[string]control.Mode{"mode": mode})
 	})
 
@@ -217,6 +285,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			return
 		}
 		ctrl.SetPolicy(*body.Policy)
+		changed()
 		writeJSON(w, http.StatusOK, map[string]string{"policy": *body.Policy})
 	})
 
@@ -297,17 +366,7 @@ func normalizeHost(h string) string {
 }
 
 // isPrivateName reports whether no outsider can make this name point here.
-func isPrivateName(host string) bool {
-	if net.ParseIP(host) != nil || !strings.Contains(host, ".") {
-		return true // an IP address, or a single word like "localhost" or "nas"
-	}
-	for _, zone := range []string{".localhost", ".local", ".lan", ".home", ".home.arpa", ".internal"} {
-		if strings.HasSuffix(host, zone) {
-			return true
-		}
-	}
-	return false
-}
+var isPrivateName = access.PrivateName
 
 // publicPaths never need the token: the dashboard's own files (so the login
 // screen can load) and the health checks (Docker and Kubernetes call them).

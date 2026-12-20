@@ -1,11 +1,14 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/guy-uy/unilb/internal/access"
 )
 
 func write(t *testing.T, yaml string) string {
@@ -209,7 +212,7 @@ func TestParseByteSize(t *testing.T) {
 // and never overwrite an existing file.
 func TestStarter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := WriteStarter(path, ParseBackends(`localhost:3000,api=10.0.0.6:8080,"odd: name"=10.0.0.7`)); err != nil {
+	if err := WriteStarter(path, Overrides{Backends: ParseBackends(`localhost:3000,api=10.0.0.6:8080,"odd: name"=10.0.0.7`)}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(path)
@@ -223,16 +226,205 @@ func TestStarter(t *testing.T) {
 	if cfg.HealthCheck.Path != "/" || cfg.Control.Advisor != "rules" {
 		t.Errorf("health path %q, advisor %q", cfg.HealthCheck.Path, cfg.Control.Advisor)
 	}
-	if err := WriteStarter(path, nil); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if err := WriteStarter(path, Overrides{}); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("overwrote an existing file: %v", err)
 	}
 
 	// No backends given: an example to edit, still a valid file.
 	path = filepath.Join(t.TempDir(), "config.yaml")
-	if err := WriteStarter(path, nil); err != nil {
+	if err := WriteStarter(path, Overrides{}); err != nil {
 		t.Fatal(err)
 	}
 	if cfg, err := Load(path); err != nil || cfg.Backends[0].URL != "http://localhost:3000" {
 		t.Errorf("example starter: %v", err)
+	}
+}
+
+func TestRoutes(t *testing.T) {
+	cfg, err := Load(write(t, minimal+`
+health_check: {path: /health}
+routes:
+  - host: Photos.Home.Lan.
+    backends:
+      - url: http://10.0.0.5:2283
+  - host: [nas.home.lan, nas.lan]
+    path: /files/
+    strip_prefix: true
+    health_path: /status
+    algorithm: least_connections
+    backends:
+      - {name: nas, url: http://10.0.0.6:5000, weight: 2}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	photos, nas := cfg.Routes[0], cfg.Routes[1]
+	if photos.Name != "photos.home.lan" || photos.Host[0] != "photos.home.lan" || photos.Algorithm != "round_robin" ||
+		photos.HealthPath != "/health" || photos.Backends[0].Name != "10.0.0.5:2283" {
+		t.Errorf("photos route = %+v", photos)
+	}
+	if nas.Name != "nas.home.lan,nas.lan/files" || nas.Path != "/files" || !nas.StripPrefix || nas.HealthPath != "/status" ||
+		nas.Algorithm != "least_connections" || nas.Backends[0].WeightOrDefault() != 2 {
+		t.Errorf("nas route = %+v", nas)
+	}
+
+	// Routes alone are a complete config: no top-level backends needed.
+	if _, err := Load(write(t, "routes:\n  - {host: a.lan, backends: [{url: http://10.0.0.5}]}\n")); err != nil {
+		t.Errorf("routes without top-level backends: %v", err)
+	}
+}
+
+func TestRouteValidation(t *testing.T) {
+	backend := "\n    backends: [{url: http://10.0.0.9}]"
+	for name, routes := range map[string]string{
+		"nothing to match":   "  - name: x" + backend,
+		"no backends":        "  - host: a.lan",
+		"port in host":       "  - host: a.lan:8080" + backend,
+		"scheme in host":     "  - host: http://a.lan" + backend,
+		"wildcard inside":    "  - host: a.*.lan" + backend,
+		"empty label":        "  - host: a..lan" + backend,
+		"path without slash": "  - path: api" + backend,
+		"dot dot in path":    "  - path: /a/../b" + backend,
+		"same match twice":   "  - host: a.lan" + backend + "\n  - host: A.lan." + backend,
+		"same name twice":    "  - {name: x, host: a.lan}" + backend + "\n  - {name: x, host: b.lan}" + backend,
+		"same backend name":  "  - host: a.lan\n    backends: [{name: a, url: http://10.0.0.9}]",
+		"bad algorithm":      "  - host: a.lan\n    algorithm: random" + backend,
+		"bad health path":    "  - host: a.lan\n    health_path: status" + backend,
+	} {
+		if _, err := Load(write(t, minimal+"routes:\n"+routes+"\n")); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestParseRoute(t *testing.T) {
+	for in, want := range map[string]string{
+		"photos.lan=10.0.0.5:2283":                  "[photos.lan]||http://10.0.0.5:2283",
+		"example.com/api=a=10.0.0.5,b=10.0.0.6":     "[example.com]|/api|http://10.0.0.5,http://10.0.0.6",
+		"/api/v2=https://10.0.0.7:8443":             "[]|/api/v2|https://10.0.0.7:8443",
+		" photos.lan = 10.0.0.5:2283,10.0.0.6:2283": "[photos.lan]||http://10.0.0.5:2283,http://10.0.0.6:2283",
+	} {
+		r, err := ParseRoute(in)
+		var urls []string
+		for _, b := range r.Backends {
+			urls = append(urls, b.URL)
+		}
+		if got := fmt.Sprintf("%v|%s|%s", []string(r.Host), r.Path, strings.Join(urls, ",")); err != nil || got != want {
+			t.Errorf("%q = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"photos.lan", "=10.0.0.5", "photos.lan=", ""} {
+		if _, err := ParseRoute(bad); err == nil {
+			t.Errorf("%q: accepted", bad)
+		}
+	}
+
+	// -route replaces the file's routes AND backends; no file needed.
+	r, _ := ParseRoute("photos.lan=10.0.0.5:2283")
+	cfg, err := LoadWith(write(t, minimal), Overrides{Routes: []Route{r}})
+	// Given on the command line, like backends: health checks ask for "/".
+	if err != nil || len(cfg.Backends) != 0 || len(cfg.Routes) != 1 || cfg.Routes[0].HealthPath != "/" {
+		t.Errorf("file + -route: %v %+v", err, cfg)
+	}
+	cfg, err = LoadWith(filepath.Join(t.TempDir(), "missing.yaml"), Overrides{Routes: []Route{r}})
+	if err != nil || cfg.Routes[0].HealthPath != "/" {
+		t.Errorf("-route without a file: %v", err)
+	}
+}
+
+func TestStarterWithRoutes(t *testing.T) {
+	r, _ := ParseRoute("photos.lan=10.0.0.5:2283")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := WriteStarter(path, Overrides{Routes: []Route{r}, Allow: []string{"lan", "100.64.0.0/10"}, HTTPS: ":8443"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil || len(cfg.Backends) != 0 || cfg.Routes[0].Host[0] != "photos.lan" || cfg.Routes[0].Backends[0].URL != "http://10.0.0.5:2283" ||
+		len(cfg.Allow) != 2 || cfg.Routes[0].Allow[1] != "100.64.0.0/10" || cfg.HTTPS.Listen != ":8443" {
+		t.Errorf("starter with routes: %v %+v", err, cfg)
+	}
+}
+
+func TestAccessRules(t *testing.T) {
+	hash, err := access.HashPassword("pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(write(t, minimal+fmt.Sprintf(`
+allow: [lan]
+users: {guy: "%s"}
+routes:
+  - host: a.lan
+    backends: [{url: http://10.0.0.5}]
+  - host: public.lan
+    allow: [any]
+    users: {}
+    backends: [{url: http://10.0.0.6}]
+  - host: vpn.lan
+    allow: [lan, 100.64.0.0/10]
+    backends: [{url: http://10.0.0.7}]
+`, hash)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inherits, public, vpn := cfg.Routes[0], cfg.Routes[1], cfg.Routes[2]
+	if len(inherits.Allow) != 1 || inherits.Users["guy"] == "" {
+		t.Errorf("a route without rules should get the top-level ones: %+v", inherits)
+	}
+	if public.Allow[0] != "any" || len(public.Users) != 0 {
+		t.Errorf(`"allow: [any]" and "users: {}" should opt out: %+v`, public)
+	}
+	if len(vpn.Allow) != 2 || vpn.Users["guy"] == "" {
+		t.Errorf("its own allow, the top-level users: %+v", vpn)
+	}
+
+	for name, yaml := range map[string]string{
+		"bad allow":           "allow: [everyone]\n",
+		"plain password":      "users: {guy: hunter2}\n",
+		"bad allow in route":  "routes:\n  - {host: a.lan, allow: [10.0.0.0/99], backends: [{url: http://10.0.0.5}]}\n",
+		"plain pw in a route": "routes:\n  - {host: a.lan, users: {guy: hunter2}, backends: [{url: http://10.0.0.5}]}\n",
+	} {
+		if _, err := Load(write(t, minimal+yaml)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+
+	// -allow on the command line replaces the file's.
+	cfg, err = LoadWith(write(t, minimal+"allow: [10.0.0.0/8]\n"), Overrides{Allow: []string{"localhost"}})
+	if err != nil || len(cfg.Allow) != 1 || cfg.Allow[0] != "localhost" {
+		t.Errorf("-allow: %v %v", err, cfg.Allow)
+	}
+}
+
+func TestHTTPSConfig(t *testing.T) {
+	cfg, err := Load(write(t, minimal+"https: {listen: \":8443\", hosts: [NAS.Lan.]}\n"))
+	if err != nil || !cfg.HTTPS.Enabled() || !cfg.HTTPS.Redirects() || cfg.HTTPS.Hosts[0] != "nas.lan" || cfg.DataDir == "" {
+		t.Errorf("https on: %v %+v data_dir=%q", err, cfg.HTTPS, cfg.DataDir)
+	}
+	cfg, _ = Load(write(t, minimal+"https: {cert_file: a.pem, key_file: b.pem}\n"))
+	if cfg.HTTPS.Listen != ":8443" {
+		t.Errorf("certificate files without listen should turn HTTPS on at :8443, got %q", cfg.HTTPS.Listen)
+	}
+	cfg, _ = Load(write(t, minimal+"https: {listen: \":443\", redirect: false}\n"))
+	if cfg.HTTPS.Redirects() {
+		t.Error("redirect: false was ignored")
+	}
+
+	t.Setenv(DataDirEnv, "/srv/unilb")
+	cfg, err = LoadWith(write(t, minimal+"data_dir: /elsewhere\n"), Overrides{HTTPS: ":9443"})
+	if err != nil || cfg.DataDir != "/srv/unilb" || cfg.HTTPS.Listen != ":9443" {
+		t.Errorf("UNILB_DATA_DIR and -https: %v %q %q", err, cfg.DataDir, cfg.HTTPS.Listen)
+	}
+
+	for name, yaml := range map[string]string{
+		"hosts without listen": "https: {hosts: [a.lan]}\n",
+		"cert without key":     "https: {listen: \":8443\", cert_file: a.pem}\n",
+		"same port as http":    "listen: \":8443\"\nhttps: {listen: \":8443\"}\n",
+		"bad address":          "https: {listen: \"8443\"}\n",
+		"bad extra host":       "https: {listen: \":8443\", hosts: [\"https://a.lan\"]}\n",
+	} {
+		if _, err := Load(write(t, minimal+yaml)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

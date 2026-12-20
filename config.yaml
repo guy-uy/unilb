@@ -30,6 +30,63 @@ backends:
     platform: home
     notes: "spare desktop, also used as a workstation during the day"
 
+# Routes (optional): one address per app. A request for one of these names
+# or paths goes to the route's own backends; anything else goes to the
+# backends above (or gets a 404 if there are none). The most specific match
+# wins: an exact name beats *.wildcard, which beats no name; then the longer
+# path. Point each name at this machine first (your router's DNS, Pi-hole,
+# or the hosts file). Names ending in .localhost work on this computer as is.
+#
+# routes:
+#   - host: photos.home.lan        # or a list: [photos.home.lan, photos.lan]
+#     backends:
+#       - url: http://192.168.1.20:2283
+#   - host: "*.dev.home.lan"       # every name under dev.home.lan
+#     backends:
+#       - url: http://192.168.1.30:3000
+#   - host: nas.home.lan
+#     path: /files                 # /files and /files/..., never /filesx (any case)
+#     strip_prefix: true           # the app receives /report.pdf, not /files/report.pdf
+#     health_path: /status         # this app's health page (default: health_check.path)
+#     algorithm: least_connections # default: the algorithm above
+#     backends:
+#       - name: nas
+#         url: http://192.168.1.21:5000
+
+# Who may use the apps (optional). These apply to the backends above and to
+# every route that doesn't set its own allow/users.
+#
+# allow: [lan]          # lan = devices on your network and this machine;
+#                       # also localhost, any, IPs and networks (100.64.0.0/10)
+# users:                # visitors must log in. Values are hashes: make one
+#   guy: pbkdf2-sha256$600000$...   # with  unilb -hash-password
+#
+# A route can have its own, e.g.:
+#   - host: nas.home.lan
+#     allow: [lan]
+#     users: {guy: "pbkdf2-sha256$600000$..."}
+#   - host: blog.example.com
+#     allow: [any]      # public, even if the top says lan
+#     users: {}         # no password, even if the top has users
+
+# HTTPS (optional): serve every app over https:// too. Without cert_file,
+# UniLB is its own small certificate authority ("local CA"): open
+# http://<this machine>:8080/unilb-ca on each device once to trust it.
+# See docs/https.md.
+#
+# https:
+#   listen: ":8443"              # turns HTTPS on (":443" = no port in addresses)
+#   redirect: true               # send http:// visitors to https://
+#   hosts: [myhome.example.com]  # more names the local CA may sign
+#   cert_file: /path/fullchain.pem   # or: your own certificate, reloaded
+#   key_file:  /path/privkey.pem     #     when the files change
+#
+# Where UniLB keeps files it makes: the local CA, and state.json with the
+# changes you make on the dashboard (weights, locks, AI mode and policy),
+# so they survive a restart. Default: UNILB_DATA_DIR, else "unilb" in your
+# user config folder.
+# data_dir: /var/lib/unilb
+
 health_check:
   path: /health            # URL the LB calls on each backend
   interval: 2s             # how often to check

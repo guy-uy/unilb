@@ -46,10 +46,12 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 COPY --from=build /out/unilb /usr/local/bin/unilb
 COPY deploy/config.docker.yaml /etc/unilb/config.yaml
 ENV UNILB_CONFIG=/etc/unilb/config.yaml
-# Created owned by the nonroot user: the AI feedback dataset is written here.
-# Mount a volume on it to keep the data when the container is replaced.
+# Created owned by the nonroot user: the local HTTPS certificate authority
+# and the AI feedback dataset are written here. Mount a volume on it to keep
+# them when the container is replaced (or devices must trust a new CA).
+ENV UNILB_DATA_DIR=/var/lib/unilb
 WORKDIR /var/lib/unilb
-EXPOSE 8080 9090
+EXPOSE 8080 8443 9090
 # No curl in the image, so the binary checks itself.
 HEALTHCHECK --interval=15s --timeout=4s --start-period=10s --retries=3 \
     CMD ["/usr/local/bin/unilb", "-healthcheck"]

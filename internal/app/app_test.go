@@ -22,7 +22,11 @@ import (
 	"testing"
 	"time"
 
+	"crypto/tls"
+	"crypto/x509"
+	"github.com/guy-uy/unilb/internal/balancer"
 	"github.com/guy-uy/unilb/internal/config"
+	"regexp"
 )
 
 // ---------- helpers ----------
@@ -109,6 +113,9 @@ admin:
   listen: "127.0.0.1:0"
 `)
 	y.WriteString(opts.extra)
+	if !strings.Contains(opts.extra, "data_dir:") {
+		fmt.Fprintf(&y, "data_dir: %q\n", t.TempDir()) // never the real user folder
+	}
 	if !strings.Contains(opts.extra, "control:") {
 		y.WriteString("control:\n  mode: \"off\"\n")
 	}
@@ -421,7 +428,7 @@ func TestPortAlreadyInUse(t *testing.T) {
 
 	b := newBackend(t, "a")
 	path := filepath.Join(t.TempDir(), "c.yaml")
-	y := fmt.Sprintf("listen: %q\nbackends:\n  - name: a\n    url: %s\n", taken.Addr().String(), b.srv.URL)
+	y := fmt.Sprintf("listen: %q\ndata_dir: %q\nbackends:\n  - name: a\n    url: %s\n", taken.Addr().String(), t.TempDir(), b.srv.URL)
 	if err := os.WriteFile(path, []byte(y), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -575,5 +582,289 @@ func TestConcurrentTrafficAndAdminChanges(t *testing.T) {
 	}
 	if total := a.hits.Load() + b.hits.Load() + c.hits.Load(); total != 600 {
 		t.Errorf("backends saw %d requests, want 600", total)
+	}
+}
+
+// ---------- routing ----------
+
+// One address per app: each name reaches its own backend, anything else the
+// catch-all; health checks use each route's own page.
+func TestRoutesEndToEnd(t *testing.T) {
+	photos, nas, other := newBackend(t, "photos"), newBackend(t, "nas"), newBackend(t, "other")
+	extra := fmt.Sprintf(`routes:
+  - host: photos.home.lan
+    backends: [{name: photos, url: %s}]
+  - host: "*.nas.lan"
+    path: /files
+    strip_prefix: true
+    health_path: /health
+    backends: [{name: nas, url: %s}]
+`, photos.srv.URL, nas.srv.URL)
+	lb := startLB(t, lbOptions{extra: extra}, other)
+
+	call := func(host, path string) string {
+		req, _ := http.NewRequest("GET", "http://"+lb.ProxyAddr()+path, nil)
+		req.Host = host
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return string(body)
+	}
+	for _, c := range []struct{ host, path, want string }{
+		{"photos.home.lan", "/albums", "hello from photos"},
+		{"box.nas.lan:8080", "/files/report.pdf", "hello from nas"},
+		{"box.nas.lan", "/", "hello from other"}, // right host, wrong path: the catch-all
+		{"unknown.example", "/", "hello from other"},
+	} {
+		if got := call(c.host, c.path); got != c.want {
+			t.Errorf("%s%s: %q, want %q", c.host, c.path, got, c.want)
+		}
+	}
+
+	// Each route has one backend, so each gets 100% of ITS route's traffic.
+	var list []struct {
+		Name  string  `json:"name"`
+		Route string  `json:"route"`
+		Share float64 `json:"share_percent"`
+	}
+	resp, err := client.Get("http://" + lb.AdminAddr() + "/backends")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	routes := map[string]string{}
+	for _, b := range list {
+		routes[b.Name] = b.Route
+		if b.Share != 100 {
+			t.Errorf("%s: share %.0f%%, want 100%% of its route", b.Name, b.Share)
+		}
+	}
+	if routes["photos"] != "photos.home.lan" || routes["nas"] != "*.nas.lan/files" || routes["other"] != "" {
+		t.Errorf("routes = %v", routes)
+	}
+	code, body, _ := get(t, "http://"+lb.AdminAddr()+"/routes")
+	if code != 200 || !strings.Contains(body, `"*.nas.lan"`) || !strings.Contains(body, `"strip_prefix": true`) {
+		t.Errorf("GET /routes: %d %s", code, body)
+	}
+}
+
+// ---------- HTTPS ----------
+
+// HTTPS with the local CA: a device that trusts the CA gets a valid
+// certificate for each app's name, over HTTP/2; plain HTTP visitors are
+// sent to HTTPS, except for the CA download itself.
+func TestHTTPSEndToEnd(t *testing.T) {
+	var sawProto atomic.Value
+	photos := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawProto.Store(r.Header.Get("X-Forwarded-Proto"))
+		io.WriteString(w, "photos")
+	}))
+	defer photos.Close()
+	routes := fmt.Sprintf(`
+routes:
+  - host: photos.home.lan
+    backends: [{name: photos, url: %s}]
+`, photos.URL)
+	https := fmt.Sprintf("data_dir: %q\nhttps:\n  listen: \"127.0.0.1:0\"\n", t.TempDir())
+	lb := startLB(t, lbOptions{extra: https + routes}, newBackend(t, "other"))
+	if lb.CA == nil || lb.HTTPSAddr() == "" {
+		t.Fatal("HTTPS with the local CA should be on")
+	}
+
+	// A device that installed the CA.
+	pool := x509.NewCertPool()
+	pool.AddCert(lb.CA.Cert)
+	device := &http.Client{Transport: &http.Transport{
+		TLSClientConfig:   &tls.Config{RootCAs: pool},
+		ForceAttemptHTTP2: true,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, lb.HTTPSAddr()) // as if DNS pointed here
+		},
+	}}
+	resp, err := device.Get("https://photos.home.lan/albums")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "photos" || resp.ProtoMajor != 2 || sawProto.Load() != "https" {
+		t.Errorf("https://photos.home.lan: %q over %s, app saw X-Forwarded-Proto %v", body, resp.Proto, sawProto.Load())
+	}
+	if resp, err := device.Get("https://bank.example/"); err == nil {
+		resp.Body.Close()
+		t.Error("the CA signed a public name nobody listed")
+	}
+	_, port, _ := net.SplitHostPort(lb.HTTPSAddr())
+	if resp, err := (&http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}).Get("https://127.0.0.1:" + port + "/"); err != nil {
+		t.Errorf("by IP address: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+
+	// Plain HTTP: sent on to HTTPS, with the same path and query.
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest("POST", "http://"+lb.ProxyAddr()+"/albums?sort=new", nil)
+	req.Host = "photos.home.lan"
+	resp, err = noFollow.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if want := "https://photos.home.lan:" + port + "/albums?sort=new"; resp.StatusCode != http.StatusTemporaryRedirect || resp.Header.Get("Location") != want {
+		t.Errorf("plain HTTP: %d to %q, want 307 to %q", resp.StatusCode, resp.Header.Get("Location"), want)
+	}
+	code, crt, _ := get(t, "http://"+lb.ProxyAddr()+"/unilb-ca.crt")
+	if code != 200 || crt != string(lb.CA.CertPEM()) {
+		t.Errorf("CA download over plain HTTP: %d", code)
+	}
+}
+
+// With redirect off, plain HTTP keeps serving the apps.
+func TestHTTPSWithoutRedirect(t *testing.T) {
+	extra := fmt.Sprintf("data_dir: %q\nhttps:\n  listen: \"127.0.0.1:0\"\n  redirect: false\n", t.TempDir())
+	lb := startLB(t, lbOptions{extra: extra}, newBackend(t, "web"))
+	if code, body, _ := get(t, "http://"+lb.ProxyAddr()+"/"); code != 200 || body != "hello from web" {
+		t.Errorf("plain HTTP with redirect off: %d %q", code, body)
+	}
+}
+
+// ---------- metrics ----------
+
+func TestMetrics(t *testing.T) {
+	a := newBackend(t, "a")
+	lb := startLB(t, lbOptions{extra: `routes:
+  - host: other.lan
+    backends: [{name: o, url: http://127.0.0.1:1}]
+`}, a)
+	for range 3 {
+		if code, _, _ := get(t, "http://"+lb.ProxyAddr()+"/"); code != 200 {
+			t.Fatal(code)
+		}
+	}
+	code, body, hdr := get(t, "http://"+lb.AdminAddr()+"/metrics")
+	if code != 200 || !strings.HasPrefix(hdr.Get("Content-Type"), "text/plain; version=0.0.4") {
+		t.Fatalf("GET /metrics: %d %s", code, hdr.Get("Content-Type"))
+	}
+	for _, want := range []string{
+		`unilb_build_info{version="test"} 1`,
+		`unilb_backend_requests_total{route="",backend="a"} 3`,
+		`unilb_backend_up{route="",backend="a"} 1`,
+		`unilb_backend_share_ratio{route="",backend="a"} 1`,
+		`unilb_backend_weight{route="other.lan",backend="o"} 1`,
+		`unilb_backend_latency_seconds_count{route="",backend="a"} 3`,
+		`unilb_backend_latency_seconds_bucket{route="",backend="a",le="+Inf"} 3`,
+		`unilb_responses_total{route="",code="2xx"} 3`,
+		`unilb_ai_mode{mode="off"} 1`,
+		"# TYPE unilb_backend_latency_seconds histogram",
+	} {
+		if !strings.Contains(body, want+"\n") && !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	// Every line is a comment or "name{labels} value", as Prometheus parses it.
+	line := regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*(\{([a-zA-Z_][a-zA-Z0-9_]*="([^"\\]|\\.)*",?)*\})? [-+0-9.eEInfNa]+$`)
+	for _, l := range strings.Split(strings.TrimSpace(body), "\n") {
+		if !strings.HasPrefix(l, "# ") && !line.MatchString(l) {
+			t.Errorf("not a valid line: %q", l)
+		}
+	}
+}
+
+// ---------- saved settings ----------
+
+// Changes made on the dashboard survive a restart, unless the config file
+// was edited since: then the file wins.
+func TestSettingsSurviveRestart(t *testing.T) {
+	a, b := newBackend(t, "a"), newBackend(t, "b")
+	dir, data := t.TempDir(), t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	writeConfig := func(weightA int) {
+		y := fmt.Sprintf(`listen: "127.0.0.1:0"
+data_dir: %q
+admin: {listen: "127.0.0.1:0"}
+control: {mode: "off"}
+backends:
+  - {name: a, url: %s, weight: %d}
+  - {name: b, url: %s}
+`, data, a.srv.URL, weightA, b.srv.URL)
+		if err := os.WriteFile(path, []byte(y), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func() *App {
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lb, err := New(cfg, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lb.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return lb
+	}
+	stop := func(lb *App) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = lb.Shutdown(ctx)
+	}
+	put := func(lb *App, path, body string) {
+		req, _ := http.NewRequest("PUT", "http://"+lb.AdminAddr()+path, strings.NewReader(body))
+		req.Host = "localhost"
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("PUT %s: %d", path, resp.StatusCode)
+		}
+	}
+	byName := func(lb *App) map[string]*balancer.Backend {
+		m := map[string]*balancer.Backend{}
+		for _, be := range lb.Backends {
+			m[be.Name] = be
+		}
+		return m
+	}
+
+	writeConfig(1)
+	lb := start()
+	put(lb, "/backends/a/weight", `{"weight": 5}`)
+	put(lb, "/backends/b/lock", `{"locked": true}`)
+	put(lb, "/control/mode", `{"mode": "auto"}`)
+	put(lb, "/control/policy", `{"policy": "keep b low at night"}`)
+	stop(lb)
+
+	lb = start()
+	be := byName(lb)
+	if st := lb.Control.Status(); be["a"].Weight() != 5 || !be["b"].Locked() || st.Mode != "auto" || st.Policy != "keep b low at night" {
+		t.Errorf("after restart: weight %d, locked %v, mode %s, policy %q", be["a"].Weight(), be["b"].Locked(), st.Mode, st.Policy)
+	}
+	// Back to the file's value: nothing left to remember for it.
+	put(lb, "/backends/b/lock", `{"locked": false}`)
+	stop(lb)
+	saved, _ := os.ReadFile(filepath.Join(data, "state.json"))
+	if strings.Contains(string(saved), `"locked"`) {
+		t.Errorf("an unlock back to the default should be forgotten:\n%s", saved)
+	}
+
+	// You edit the file: your new weight wins over the dashboard's 5.
+	writeConfig(2)
+	lb = start()
+	defer stop(lb)
+	if w := byName(lb)["a"].Weight(); w != 2 {
+		t.Errorf("after editing the file: weight %d, want the file's 2", w)
+	}
+	if lb.Control.Status().Mode != "auto" {
+		t.Error("the mode wasn't touched in the file: it should still be restored")
 	}
 }

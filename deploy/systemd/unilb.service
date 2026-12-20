@@ -17,6 +17,9 @@ After=network-online.target
 
 [Service]
 ExecStart=/usr/local/bin/unilb -config /etc/unilb/config.yaml
+# systemctl reload unilb: apply config changes without dropping anyone.
+# (Saving the file does the same on its own, within a few seconds.)
+ExecReload=/bin/kill -HUP $MAINPID
 # Secrets live in a root-only file, not in the config or this unit.
 EnvironmentFile=-/etc/unilb/env
 Restart=on-failure
@@ -26,9 +29,11 @@ TimeoutStopSec=20s
 
 # Run as a throwaway user that exists only while the service runs.
 DynamicUser=yes
-# The feedback dataset goes to /var/lib/unilb (set feedback_file).
+# The local HTTPS certificate authority and the feedback dataset go to
+# /var/lib/unilb, which systemd keeps between runs.
 StateDirectory=unilb
 WorkingDirectory=/var/lib/unilb
+Environment=UNILB_DATA_DIR=/var/lib/unilb
 
 # Hardening: read-only system, no privileges, no access to home folders.
 NoNewPrivileges=yes

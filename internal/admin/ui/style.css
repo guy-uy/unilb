@@ -137,6 +137,7 @@ table.backends { width: 100%; border-collapse: collapse; font-variant-numeric: t
 .name { font-weight: 600; }
 .under-name { display: flex; align-items: center; gap: 6px; margin-top: 3px; }
 .tag { font-size: 11px; color: var(--text-2); background: var(--surface-2); border-radius: 5px; padding: 1px 6px; }
+.tag.route { color: var(--accent); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notes { display: block; font-size: 11.5px; color: var(--text-3); max-width: 190px; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 .share-bar { display: flex; align-items: center; gap: 8px; }
 .share-track { width: 56px; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }

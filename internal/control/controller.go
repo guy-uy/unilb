@@ -155,6 +155,46 @@ func New(backends []*balancer.Backend, advisor Advisor, s Settings) *Controller 
 	}
 }
 
+// Inherit takes over what old remembers about the backends both share
+// (after a config reload): when each was last changed (so the cooldown
+// holds), snoozed and pending suggestions, the history and the vetoes.
+func (c *Controller) Inherit(old *Controller) {
+	old.mu.Lock()
+	defer old.mu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	shared := func(name string) (*balancer.Backend, bool) {
+		b, ok := c.byName[name]
+		return b, ok && old.byName[name] == b
+	}
+	for name, b := range old.byName {
+		if _, ok := shared(name); !ok {
+			continue
+		}
+		if t, ok := old.lastChanged[b]; ok {
+			c.lastChanged[b] = t
+		}
+		if s, ok := old.prevStats[b]; ok {
+			c.prevStats[b] = s
+		}
+	}
+	for k, until := range old.snoozed {
+		if _, ok := shared(k.backend); ok {
+			c.snoozed[k] = until
+		}
+	}
+	for _, p := range old.pending {
+		if b, ok := shared(p.Backend); ok && b.Scale() == p.FromScale {
+			c.pending = append(c.pending, p)
+		}
+	}
+	c.history = append([]Decision{}, old.history...)
+	c.vetoes = append([]Veto{}, old.vetoes...)
+	c.vetoCount = old.vetoCount
+	c.nextID = max(c.nextID, old.nextID) // suggestion ids stay unique
+	c.prevTime = old.prevTime
+}
+
 // Run ticks every Interval until ctx is cancelled.
 func (c *Controller) Run(ctx context.Context) {
 	ticker := time.NewTicker(c.settings.Interval)
@@ -285,6 +325,7 @@ func (c *Controller) observe(now time.Time) Observation {
 		prev := c.prevStats[b]
 		v := BackendView{
 			Name:         b.Name,
+			Route:        b.Route,
 			Platform:     b.Platform,
 			Notes:        b.Notes,
 			Healthy:      b.Healthy(),
@@ -317,7 +358,7 @@ func (c *Controller) observe(now time.Time) Observation {
 	// and which way its latency is moving.
 	for i := range obs.Backends {
 		b := &obs.Backends[i]
-		if median, ok := medianLatencyOfOthers(obs.Backends, b.Name, 0); ok && b.AvgLatencyMs > 0 {
+		if median, ok := medianLatencyOfOthers(obs.Backends, b.Name, b.Route, 0); ok && b.AvgLatencyMs > 0 {
 			b.LatencyVsOthers = math.Round(b.AvgLatencyMs/median*10) / 10
 		}
 		b.LatencyTrend = trend(b.PrevAvgLatencyMs, b.AvgLatencyMs)

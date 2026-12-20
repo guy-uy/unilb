@@ -17,6 +17,66 @@ The first release. Everything below is new.
   when one can't be reached; a POST is never sent twice.
 - Live weights and locks through the admin API, without a restart.
 
+### Routing
+- One address per app: routes match a host name (exact or `*.wildcard`)
+  and/or a path prefix, each with its own backends, balancer, health page
+  and optional prefix stripping. The most specific match wins.
+- `-route HOST=BACKEND` on the command line; `unilb -init` writes routes.
+- Shares and the AI's comparisons are made within a route; the dashboard
+  shows each backend's address and sizes ribbons by real traffic.
+- `GET /routes` in the admin API. Paths with `.` or `..` segments are
+  redirected or refused, so they can't slip past a route. Path prefixes
+  ignore case and also end at `;`, so a route's rules hold on servers
+  that read `/ADMIN` or `/admin;x` as `/admin`.
+
+### Access control
+- `allow:` keeps an app to your network (`lan`), this machine, or listed
+  addresses and networks; `-allow lan` on the command line.
+- `users:` puts an app behind a login. Passwords are stored as PBKDF2-SHA256
+  hashes (`unilb -hash-password`, input hidden), checked in constant time,
+  and never forwarded to the app. Ten wrong guesses in a minute lock that
+  address (for IPv6, its /64 network) out for the rest of the minute, and
+  password checks share half the CPUs at most.
+- Rules at the top apply to every route without its own.
+
+### HTTPS
+- `-https` (or `https.listen`) serves every app over HTTPS with HTTP/2 and
+  TLS 1.2 or newer. Plain HTTP visitors get a 307 to HTTPS.
+- Local CA: UniLB makes its own certificate authority (ECDSA P-256, kept
+  in `data_dir` with the key readable by its owner only) and signs a
+  month-long certificate per app name on first use, renewing it itself.
+  It signs only the routes' names, `https.hosts`, localhost, IP addresses,
+  and home names when there is a catch-all.
+- `http://<host>:8080/unilb-ca` shows the certificate, its fingerprint and
+  install steps for each kind of device.
+- Your own certificate: `cert_file`/`key_file`, reloaded when they change.
+- `data_dir` / `UNILB_DATA_DIR`; the image and systemd unit use
+  `/var/lib/unilb`. A startup warning when passwords would cross plain HTTP.
+
+### Metrics
+- `GET /metrics` on the admin port, in the Prometheus text format, behind
+  the admin token: per backend requests, failures, in flight, health,
+  weight, AI scale, share and a time-to-first-byte histogram; answers per
+  route by status class; requests that matched no route; AI mode and
+  pending suggestions; build info, uptime and Go memory. No new dependency.
+
+### Saved settings
+- Weights, locks, the AI mode and the policy changed through the dashboard
+  or API are saved to `state.json` in the data folder (atomically: write,
+  sync, rename) and restored at startup. Each value records what the
+  config file said when it was changed, so a later edit of that setting
+  in the file wins. The AI's scale is not saved; `-demo` saves nothing.
+
+### Live config reload
+- Saving `config.yaml` applies it within a few seconds; so do SIGHUP,
+  `systemctl reload` and `POST /reload`. A new configuration is built and
+  started on the same ports (a shared accept loop hands connections to
+  whichever server is current), so no connection is refused; the old one
+  finishes its requests, and open WebSockets keep going. Unchanged
+  backends keep their health, stats and AI scale. A config with a mistake
+  is refused and the running one stays, unchanged. The AI's cooldowns,
+  snoozed suggestions and history carry over.
+
 ### Control plane
 - Advisors: built-in rules, or a local model through Ollama with a fallback
   to the rules.
@@ -37,6 +97,10 @@ The first release. Everything below is new.
 - `unilb -demo`: built-in backends and traffic.
 - `unilb -init`: writes a short, commented starter config.
 - `-listen`, `-health` and `-access-log` flags; a startup banner.
+
+### Documentation
+- `docs/guide.md`: UniLB explained from zero, every feature in plain
+  words, with a troubleshooting table and self-check questions.
 
 ### Security
 - Admin API on localhost by default; it refuses to start exposed without a

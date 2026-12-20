@@ -21,6 +21,7 @@ services:
     image: ghcr.io/guy-uy/unilb:latest
     ports:
       - "8080:8080"           # traffic: open to your network
+      # - "8443:8443"         # HTTPS, once https.listen is set in the config
       - "127.0.0.1:9090:9090" # admin + dashboard: only this computer
     environment:
       # ":?" stops compose with this message if the variable is missing.
@@ -30,7 +31,7 @@ services:
       TZ: ${TZ:-UTC}
     volumes:
       - ./deploy/compose-config.yaml:/etc/unilb/config.yaml:ro
-      - lb-data:/var/lib/unilb # keeps the AI feedback dataset
+      - lb-data:/var/lib/unilb # keeps the local CA and the AI feedback dataset
     depends_on:
       - server-1
       - server-2

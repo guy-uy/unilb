@@ -108,9 +108,12 @@ func (b *backendBody) Read(p []byte) (int, error) {
 
 // responseWriter wraps the client's side of the answer.
 //
-//   - Before each write it gives the client ClientTimeout to accept it. A
-//     client that never reads (a "slow read" attack) would otherwise hold a
-//     connection, and the backend connection behind it, forever.
+//   - Each write gives the client ClientTimeout to accept it. A client that
+//     never reads (a "slow read" attack) would otherwise hold a connection,
+//     and the backend connection behind it, forever. The limit is only on
+//     while a write is under way: over HTTP/2 a deadline is a timer that
+//     resets the stream when it fires, even if nothing is being written, so
+//     one left on would cut off a slow backend or a quiet live stream.
 //   - It records the status and size for the access log.
 //
 // Unwrap lets Go's ResponseController reach the real writer underneath, so
@@ -123,25 +126,29 @@ type responseWriter struct {
 
 	status  int
 	bytes   int64
+	route   string
 	backend string
 }
 
 func newResponseWriter(rw http.ResponseWriter, timeout time.Duration, upgrade bool) *responseWriter {
 	w := &responseWriter{ResponseWriter: rw, rc: http.NewResponseController(rw), timeout: timeout, upgrade: upgrade}
-	if upgrade {
-		// The connection may have been used before, and still carry the
-		// deadline of an earlier request; a WebSocket must not inherit it.
-		_ = w.rc.SetWriteDeadline(time.Time{})
-	} else {
-		w.extend() // also covers Go's automatic "100 Continue" answer
-	}
+	// An HTTP/1.1 connection may have been used before, and still carry the
+	// deadline its last answer ended with: start this one without it.
+	_ = w.rc.SetWriteDeadline(time.Time{})
 	return w
 }
 
-// extend gives the client another ClientTimeout to accept what comes next.
-func (w *responseWriter) extend() {
+// limit gives the client ClientTimeout to accept the write that follows.
+func (w *responseWriter) limit() {
 	if w.timeout > 0 && !w.upgrade {
 		_ = w.rc.SetWriteDeadline(time.Now().Add(w.timeout))
+	}
+}
+
+// unlimit ends the limit once a write is done.
+func (w *responseWriter) unlimit() {
+	if w.timeout > 0 && !w.upgrade {
+		_ = w.rc.SetWriteDeadline(time.Time{})
 	}
 }
 
@@ -156,15 +163,17 @@ func (w *responseWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	w.extend()
+	w.limit()
 	n, err := w.ResponseWriter.Write(p)
+	w.unlimit()
 	w.bytes += int64(n)
 	return n, err
 }
 
 // FlushError sends buffered data now (used for live streams).
 func (w *responseWriter) FlushError() error {
-	w.extend()
+	w.limit()
+	defer w.unlimit()
 	return w.rc.Flush()
 }
 
@@ -174,5 +183,6 @@ func (w *responseWriter) Flush() { _ = w.FlushError() }
 func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // finish runs when the handler returns: Go still sends the last buffered
-// bytes after that, and they get the same time limit.
-func (w *responseWriter) finish() { w.extend() }
+// bytes after that, and they get the same time limit. (Over HTTP/2 the
+// timer stops by itself when the answer is complete.)
+func (w *responseWriter) finish() { w.limit() }

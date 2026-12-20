@@ -148,7 +148,11 @@ func (c *Checker) recordFailure(b *balancer.Backend, source string) {
 // A 2xx or 3xx answer within the timeout counts as healthy (the same rule
 // as HAProxy and Traefik): a redirect still proves the app is running.
 func (c *Checker) probe(ctx context.Context, b *balancer.Backend) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.URL.JoinPath(c.cfg.Path).String(), nil)
+	path := c.cfg.Path
+	if b.HealthPath != "" {
+		path = b.HealthPath // this backend's route has its own health page
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.URL.JoinPath(path).String(), nil)
 	if err != nil {
 		return false
 	}

@@ -144,3 +144,19 @@ func TestTimes(t *testing.T) {
 		}
 	}
 }
+
+// Backends are compared with the others of their own route only: a photo
+// server isn't "slow" because the NAS next to it answers faster.
+func TestLatencyComparedWithinRoute(t *testing.T) {
+	views := []BackendView{
+		{Name: "photos-1", Route: "photos", Healthy: true, AvgLatencyMs: 100},
+		{Name: "photos-2", Route: "photos", Healthy: true, AvgLatencyMs: 120},
+		{Name: "nas", Route: "nas", Healthy: true, AvgLatencyMs: 2},
+	}
+	if m, ok := medianLatencyOfOthers(views, "photos-2", "photos", 0); !ok || m != 100 {
+		t.Errorf("median for photos-2 = %v, %v; want 100 (photos-1 only)", m, ok)
+	}
+	if _, ok := medianLatencyOfOthers(views, "nas", "nas", 0); ok {
+		t.Error("nas has no peers: there's nothing to compare it with")
+	}
+}

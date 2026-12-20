@@ -2,31 +2,70 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/guy-uy/unilb/internal/access"
 	"gopkg.in/yaml.v3"
 )
 
 // Config is the whole config file, turned into a Go struct.
 // The `yaml:"..."` tags tell the YAML library which key maps to which field.
 type Config struct {
-	Listen      string      `yaml:"listen"`
-	Algorithm   string      `yaml:"algorithm"`
-	Backends    []Backend   `yaml:"backends"`
+	Listen    string    `yaml:"listen"`
+	Algorithm string    `yaml:"algorithm"`
+	Backends  []Backend `yaml:"backends"`
+	Routes    []Route   `yaml:"routes"`
+
+	// Allow and Users protect the backends above, and every route that
+	// doesn't set its own (see Route).
+	Allow []string          `yaml:"allow"`
+	Users map[string]string `yaml:"users"`
+
 	HealthCheck HealthCheck `yaml:"health_check"`
 	Proxy       Proxy       `yaml:"proxy"`
+	HTTPS       HTTPS       `yaml:"https"`
 	Admin       Admin       `yaml:"admin"`
 	Control     Control     `yaml:"control"`
 	Log         Log         `yaml:"log"`
+
+	// DataDir is where UniLB keeps files it makes, like the local CA.
+	// Default: UNILB_DATA_DIR, else "unilb" in your user config folder.
+	DataDir string `yaml:"data_dir"`
+
+	// Ephemeral (the demo) writes nothing to the data folder.
+	Ephemeral bool `yaml:"-"`
 }
+
+// HTTPS serves the apps over https:// as well.
+type HTTPS struct {
+	// Listen turns HTTPS on at this address, like ":8443" or ":443".
+	Listen string `yaml:"listen"`
+	// Redirect sends http:// visitors to https:// (default true).
+	Redirect *bool `yaml:"redirect"`
+	// CertFile and KeyFile are your own certificate (PEM files), read again
+	// when they change. Without them, UniLB's local CA signs certificates.
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+	// Hosts are more names the local CA may sign, besides the routes' hosts.
+	Hosts []string `yaml:"hosts"`
+}
+
+// Enabled reports whether HTTPS is on.
+func (h HTTPS) Enabled() bool { return h.Listen != "" }
+
+// Redirects reports whether http:// visitors are sent to https://.
+func (h HTTPS) Redirects() bool { return h.Enabled() && (h.Redirect == nil || *h.Redirect) }
 
 // Log controls how log lines look.
 type Log struct {
@@ -108,6 +147,9 @@ const (
 	// BackendsEnv replaces the backend list: comma-separated URLs, each
 	// optionally named, e.g. "web-1=http://10.0.0.5:80,http://10.0.0.6:80".
 	BackendsEnv = "UNILB_BACKENDS"
+
+	// DataDirEnv sets data_dir; containers and services point it at a volume.
+	DataDirEnv = "UNILB_DATA_DIR"
 )
 
 // Backend is one server behind the load balancer.
@@ -123,6 +165,96 @@ type Backend struct {
 	// e.g. platform: home, notes: "friend's laptop, often off at night".
 	Platform string `yaml:"platform"`
 	Notes    string `yaml:"notes"`
+}
+
+// Route sends the requests that match it to its own group of backends:
+// one address per app. Requests that match no route go to the top-level
+// backends, if there are any.
+type Route struct {
+	// Name labels the route on the dashboard. Default: its host and path.
+	Name string `yaml:"name"`
+	// Host is the name visitors type, like photos.home.lan. "*.home.lan"
+	// matches every name under home.lan. A list matches any of them.
+	// Empty = any name.
+	Host HostList `yaml:"host"`
+	// Path is a prefix, like /api: it matches /api and /api/..., not /apix.
+	// Case is ignored (/API matches too), so a password on a path holds on
+	// servers that ignore case. Empty = every path.
+	Path string `yaml:"path"`
+	// StripPrefix removes Path before forwarding: /api/users -> /users.
+	// For apps that don't know they live under a prefix.
+	StripPrefix bool `yaml:"strip_prefix"`
+	// HealthPath is the page health checks ask these backends for.
+	// Default: health_check.path.
+	HealthPath string `yaml:"health_path"`
+	// Algorithm for this route. Default: the top-level algorithm.
+	Algorithm string    `yaml:"algorithm"`
+	Backends  []Backend `yaml:"backends"`
+
+	// Allow lists who may connect: "lan" (devices on your network),
+	// "localhost", "any", addresses and networks like 100.64.0.0/10.
+	// Default: the top-level allow (no list = anyone).
+	Allow []string `yaml:"allow"`
+	// Users must log in with a password. Values are hashes made by
+	// unilb -hash-password. Default: the top-level users; {} = none.
+	Users map[string]string `yaml:"users"`
+}
+
+// HostList is one host name or a list of them. In YAML both work:
+//
+//	host: photos.home.lan
+//	host: [photos.home.lan, photos.lan]
+type HostList []string
+
+// UnmarshalYAML accepts a single name as well as a list.
+func (h *HostList) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		*h = HostList{n.Value}
+		return nil
+	}
+	var list []string
+	if err := n.Decode(&list); err != nil {
+		return fmt.Errorf("line %d: host must be a name or a list of names", n.Line)
+	}
+	*h = list
+	return nil
+}
+
+// ParseRoute reads the -route flag: "HOST[/PATH]=BACKENDS" or "/PATH=BACKENDS",
+// where BACKENDS is a comma-separated list like on the command line:
+//
+//	photos.home.lan=192.168.1.20:2283
+//	example.com/api=api-1=10.0.0.5:8080,api-2=10.0.0.6:8080
+func ParseRoute(s string) (Route, error) {
+	match, backends, ok := strings.Cut(s, "=")
+	if !ok || strings.TrimSpace(match) == "" || strings.TrimSpace(backends) == "" {
+		return Route{}, fmt.Errorf("-route %q: write it as HOST=BACKEND, HOST/PATH=BACKEND or /PATH=BACKEND", s)
+	}
+	var r Route
+	match = strings.TrimSpace(match)
+	if host, path, found := strings.Cut(match, "/"); found {
+		r.Path = "/" + path
+		match = host
+	}
+	if match != "" {
+		r.Host = HostList{match}
+	}
+	r.Backends = ParseBackends(backends)
+	return r, nil
+}
+
+// allBackends lists every backend: the top-level ones, then each route's.
+func (c *Config) allBackends() []*Backend {
+	var out []*Backend
+	for i := range c.Backends {
+		out = append(out, &c.Backends[i])
+	}
+	for i := range c.Routes {
+		for j := range c.Routes[i].Backends {
+			out = append(out, &c.Routes[i].Backends[j])
+		}
+	}
+	return out
 }
 
 // WeightOrDefault returns the configured weight, or 1 if none was set.
@@ -177,7 +309,10 @@ type HealthCheck struct {
 //	unilb http://10.0.0.5:3000 http://10.0.0.6:3000   (Backends)
 //	unilb -listen :80 ...                              (Listen)
 type Overrides struct {
+	Allow      []string // -allow lan
+	HTTPS      string   // -https: the HTTPS address
 	Backends   []Backend
+	Routes     []Route
 	Listen     string
 	HealthPath string
 	AccessLog  bool
@@ -189,7 +324,7 @@ func Load(path string) (*Config, error) { return LoadWith(path, Overrides{}) }
 // LoadWith is Load plus command-line overrides.
 func LoadWith(path string, o Overrides) (*Config, error) {
 	backendsEnv := os.Getenv(BackendsEnv)
-	quick := len(o.Backends) > 0 || backendsEnv != "" // backends given without a file
+	quick := len(o.Backends) > 0 || len(o.Routes) > 0 || backendsEnv != "" // backends given without a file
 	data, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist) && quick:
@@ -210,11 +345,22 @@ func LoadWith(path string, o Overrides) (*Config, error) {
 	if backendsEnv != "" {
 		cfg.Backends = ParseBackends(backendsEnv)
 	}
-	if len(o.Backends) > 0 {
-		cfg.Backends = o.Backends
+	if len(o.Backends) > 0 || len(o.Routes) > 0 {
+		// Backends or routes on the command line replace the file's: that
+		// way "unilb -route ..." never mixes in a forgotten list.
+		cfg.Backends, cfg.Routes = o.Backends, o.Routes
 	}
 	if o.Listen != "" {
 		cfg.Listen = o.Listen
+	}
+	if len(o.Allow) > 0 {
+		cfg.Allow = o.Allow
+	}
+	if o.HTTPS != "" {
+		cfg.HTTPS.Listen = o.HTTPS
+	}
+	if d := os.Getenv(DataDirEnv); d != "" {
+		cfg.DataDir = d
 	}
 	if o.AccessLog {
 		cfg.Log.Access = true
@@ -261,6 +407,18 @@ func ParseBackends(list string) []Backend {
 func (c *Config) applyDefaults() {
 	if c.Listen == "" {
 		c.Listen = ":8080"
+	}
+	if c.HTTPS.Listen == "" && c.HTTPS.CertFile != "" {
+		c.HTTPS.Listen = ":8443" // giving a certificate means "use HTTPS"
+	}
+	for i, h := range c.HTTPS.Hosts {
+		c.HTTPS.Hosts[i] = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+	}
+	if c.DataDir == "" {
+		c.DataDir = "unilb-data" // next to where UniLB runs, if there's no user folder
+		if dir, err := os.UserConfigDir(); err == nil {
+			c.DataDir = filepath.Join(dir, "unilb")
+		}
 	}
 	ctl := &c.Control
 	if ctl.Mode == "" {
@@ -345,24 +503,55 @@ func (c *Config) applyDefaults() {
 	if hc.HealthyThreshold == 0 {
 		hc.HealthyThreshold = 2
 	}
-	for i := range c.Backends {
-		if c.Backends[i].Name == "" {
+	for _, b := range c.allBackends() {
+		if b.Name == "" {
 			// "10.0.0.5:3000" reads better on the dashboard than the full URL.
-			c.Backends[i].Name = c.Backends[i].URL
-			if u, err := url.Parse(c.Backends[i].URL); err == nil && u.Host != "" {
-				c.Backends[i].Name = u.Host
-			}
+			b.Name = hostOf(b.URL)
+		}
+	}
+	for i := range c.Routes {
+		r := &c.Routes[i]
+		for j, h := range r.Host {
+			r.Host[j] = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+		}
+		// "/api/" and "/api" mean the same prefix; "/" means every path.
+		r.Path = strings.TrimRight(strings.TrimSpace(r.Path), "/")
+		if r.Name == "" {
+			r.Name = strings.Join(r.Host, ",") + r.Path
+		}
+		if r.Algorithm == "" {
+			r.Algorithm = c.Algorithm
+		}
+		if r.HealthPath == "" {
+			r.HealthPath = c.HealthCheck.Path
+		}
+		// A route without its own rules gets the top-level ones. "allow: [any]"
+		// or "users: {}" opt a route out.
+		if r.Allow == nil {
+			r.Allow = c.Allow
+		}
+		if r.Users == nil {
+			r.Users = c.Users
 		}
 	}
 }
 
 // validate catches mistakes early, at startup, instead of at the first request.
 func (c *Config) validate() error {
-	if len(c.Backends) == 0 {
+	if len(c.Backends) == 0 && len(c.Routes) == 0 {
 		return fmt.Errorf("at least one backend is required: list them under backends: or set %s", BackendsEnv)
 	}
+	if err := c.validateRoutes(); err != nil {
+		return err
+	}
+	if _, err := access.NewPolicy("", c.Allow, c.Users); err != nil {
+		return err
+	}
+	if err := c.validateHTTPS(); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
-	for _, b := range c.Backends {
+	for _, b := range c.allBackends() {
 		if seen[b.Name] {
 			return fmt.Errorf("two backends are named %q: names must be unique", b.Name)
 		}
@@ -444,6 +633,95 @@ func (c *Config) validate() error {
 	case "text", "json":
 	default:
 		return fmt.Errorf("log.format must be text or json, got %q", c.Log.Format)
+	}
+	return nil
+}
+
+// validateRoutes checks every route: something to match, valid hosts and
+// paths, no two routes matching the same thing, and backends to send to.
+func (c *Config) validateRoutes() error {
+	seen := map[string]bool{}
+	names := map[string]bool{}
+	for _, r := range c.Routes {
+		where := fmt.Sprintf("route %q", r.Name)
+		if len(r.Host) == 0 && r.Path == "" {
+			return fmt.Errorf("%s: give it a host or a path (backends for everything else go under the top-level backends:)", where)
+		}
+		if len(r.Backends) == 0 {
+			return fmt.Errorf("%s: list at least one backend under it", where)
+		}
+		if names[r.Name] {
+			return fmt.Errorf("two routes are named %q: names must be unique", r.Name)
+		}
+		names[r.Name] = true
+		for _, h := range r.Host {
+			if err := validRouteHost(h); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
+		}
+		if r.Path != "" && (!strings.HasPrefix(r.Path, "/") || strings.ContainsAny(r.Path, "?#") || slices.Contains(strings.Split(r.Path, "/"), "..")) {
+			return fmt.Errorf("%s: path must look like /api, got %q", where, r.Path)
+		}
+		if !strings.HasPrefix(r.HealthPath, "/") {
+			return fmt.Errorf("%s: health_path must start with /", where)
+		}
+		if _, err := access.NewPolicy(r.Name, r.Allow, r.Users); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
+		switch r.Algorithm {
+		case "round_robin", "weighted_round_robin", "least_connections":
+		default:
+			return fmt.Errorf("%s: algorithm must be round_robin, weighted_round_robin or least_connections, got %q", where, r.Algorithm)
+		}
+		hosts := r.Host
+		if len(hosts) == 0 {
+			hosts = HostList{""}
+		}
+		for _, h := range hosts {
+			key := h + r.Path
+			if seen[key] {
+				return fmt.Errorf("%s: another route already matches %s%s", where, cmp.Or(h, "any host"), r.Path)
+			}
+			seen[key] = true
+		}
+	}
+	return nil
+}
+
+func (c *Config) validateHTTPS() error {
+	h := c.HTTPS
+	if !h.Enabled() {
+		if h.CertFile != "" || h.KeyFile != "" || len(h.Hosts) > 0 {
+			return errors.New("https: set https.listen (like \":8443\") to turn HTTPS on")
+		}
+		return nil
+	}
+	_, port, err := net.SplitHostPort(h.Listen)
+	if err != nil {
+		return fmt.Errorf("https.listen must look like \":8443\" or \"0.0.0.0:443\", got %q", h.Listen)
+	}
+	if h.Listen == c.Listen && port != "0" { // port 0 = any free port: no clash
+		return fmt.Errorf("https.listen and listen are both %q: HTTPS needs its own port", h.Listen)
+	}
+	if (h.CertFile == "") != (h.KeyFile == "") {
+		return errors.New("https: give both cert_file and key_file, or neither (then UniLB's local CA makes certificates)")
+	}
+	for _, name := range h.Hosts {
+		if err := validRouteHost(name); err != nil {
+			return fmt.Errorf("https.hosts: %w", err)
+		}
+	}
+	return nil
+}
+
+// validRouteHost accepts names like photos.home.lan and *.home.lan.
+func validRouteHost(h string) error {
+	name := strings.TrimPrefix(h, "*.")
+	switch {
+	case name == "" || strings.ContainsAny(name, "*/:@ "):
+		return fmt.Errorf("host must be a name like photos.home.lan or *.home.lan (no port, no scheme), got %q", h)
+	case strings.HasPrefix(name, ".") || strings.Contains(name, ".."):
+		return fmt.Errorf("host %q has an empty part", h)
 	}
 	return nil
 }

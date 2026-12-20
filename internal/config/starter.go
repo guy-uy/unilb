@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 // lives in config.yaml in the repository.
 const starterTemplate = `# UniLB configuration. Start UniLB in this folder with:  unilb
 # Every option, explained: https://github.com/guy-uy/unilb/blob/main/config.yaml
+# While UniLB runs, saving this file applies it within seconds.
 
 # Where visitors connect. ":8080" = port 8080 on every network interface.
 listen: ":8080"
@@ -23,6 +25,19 @@ listen: ":8080"
 algorithm: round_robin
 
 # The servers that do the work. weight = share of traffic (default 1, 0 = drain).
+%s
+# One address per app: requests for a name (or a path) go to its own
+# backends. Point the names at this machine first, in your router's DNS or
+# your hosts file. Names ending in .localhost work on this computer at once.
+%s
+# Who may use the apps. lan = devices on your network. To add a password,
+# run  unilb -hash-password  and paste the result under users:.
+%s# users:
+#   yourname: pbkdf2-sha256$600000$...
+
+# HTTPS for every app, with certificates from UniLB's own little authority.
+# Then open http://<this machine>:8080/unilb-ca on each device once, to
+# trust it. Your own certificate files work too (see docs/https.md).
 %s
 # UniLB asks each backend for this page every few seconds. 2xx or 3xx = up.
 health_check:
@@ -47,9 +62,22 @@ log:
 // exampleBackends are used when `unilb -init` is given no backends.
 var exampleBackends = []Backend{{Name: "app-1", URL: "http://localhost:3000"}}
 
-// Starter returns a ready-to-edit config file for these backends.
-func Starter(backends []Backend) []byte {
-	if len(backends) == 0 {
+// exampleRoutes is shown, commented out, when -init is given no routes.
+const exampleRoutes = `# routes:
+#   - host: photos.home.lan
+#     backends:
+#       - url: http://192.168.1.20:2283
+#   - host: nas.home.lan
+#     health_path: /       # the page health checks ask this app for
+#     backends:
+#       - url: http://192.168.1.21:5000
+`
+
+// Starter returns a ready-to-edit config file for these backends, routes
+// and allow list.
+func Starter(o Overrides) []byte {
+	backends, routes, allow := o.Backends, o.Routes, o.Allow
+	if len(backends) == 0 && len(routes) == 0 {
 		backends = exampleBackends
 	}
 	// Marshal the list with the YAML library, so any name or URL comes out
@@ -59,19 +87,60 @@ func Starter(backends []Backend) []byte {
 		URL    string `yaml:"url"`
 		Weight *int   `yaml:"weight,omitempty"`
 	}
-	list := make([]entry, 0, len(backends))
-	for _, b := range backends {
-		name := b.Name
-		if name == "" {
-			name = hostOf(b.URL)
+	entries := func(backends []Backend) []entry {
+		list := make([]entry, 0, len(backends))
+		for _, b := range backends {
+			list = append(list, entry{Name: cmp.Or(b.Name, hostOf(b.URL)), URL: b.URL, Weight: b.Weight})
 		}
-		list = append(list, entry{Name: name, URL: b.URL, Weight: b.Weight})
+		return list
 	}
+	type route struct {
+		Host     HostList `yaml:"host,omitempty,flow"`
+		Path     string   `yaml:"path,omitempty"`
+		Backends []entry  `yaml:"backends"`
+	}
+	backendBlock := "backends: []  # none: a request that matches no route gets a 404\n"
+	if len(backends) > 0 {
+		backendBlock = toYAML(map[string]any{"backends": entries(backends)})
+	}
+	routeBlock := exampleRoutes
+	if len(routes) > 0 {
+		list := make([]route, len(routes))
+		for i, r := range routes {
+			list[i] = route{Host: r.Host, Path: r.Path, Backends: entries(r.Backends)}
+		}
+		routeBlock = toYAML(map[string]any{"routes": list})
+	}
+	allowBlock := "# allow: [lan]\n"
+	if len(allow) > 0 {
+		allowBlock = toYAML(map[string]any{"allow": yamlFlow(allow)})
+	}
+	httpsBlock := "# https:\n#   listen: \":8443\"\n"
+	if o.HTTPS != "" {
+		httpsBlock = toYAML(map[string]any{"https": map[string]string{"listen": o.HTTPS}})
+	}
+	return fmt.Appendf(nil, starterTemplate, backendBlock, routeBlock, allowBlock, httpsBlock)
+}
+
+// yamlFlow writes a list on one line: [lan, 10.0.0.0/8].
+type yamlFlow []string
+
+func (f yamlFlow) MarshalYAML() (any, error) {
+	n := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
+	for _, s := range f {
+		n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: s})
+	}
+	return n, nil
+}
+
+// toYAML marshals v with 2-space indents, so names and URLs come out
+// correctly quoted, whatever they contain.
+func toYAML(v any) string {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	_ = enc.Encode(map[string]any{"backends": list}) // can't fail: plain strings and ints
-	return fmt.Appendf(nil, starterTemplate, buf.String())
+	_ = enc.Encode(v) // can't fail: plain strings and ints
+	return buf.String()
 }
 
 // hostOf returns "10.0.0.5:3000" for "http://10.0.0.5:3000", the default name.
@@ -83,7 +152,7 @@ func hostOf(raw string) string {
 }
 
 // WriteStarter writes Starter(backends) to path, but never over an existing file.
-func WriteStarter(path string, backends []Backend) error {
+func WriteStarter(path string, o Overrides) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("%s already exists: not overwriting it (delete it, or use -config to pick another name)", path)
@@ -91,7 +160,7 @@ func WriteStarter(path string, backends []Backend) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(Starter(backends)); err != nil {
+	if _, err := f.Write(Starter(o)); err != nil {
 		f.Close()
 		return err
 	}
