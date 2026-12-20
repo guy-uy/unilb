@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/guy-uy/unilb/internal/access"
 	"github.com/guy-uy/unilb/internal/admin"
 	"github.com/guy-uy/unilb/internal/balancer"
 	"github.com/guy-uy/unilb/internal/config"
@@ -50,13 +51,17 @@ func New(cfg *config.Config, version string) (*App, error) {
 
 	// The top-level backends are the catch-all route; each configured route
 	// is a group of its own, with its own balancer.
-	all := append([]config.Route{{Algorithm: cfg.Algorithm, Backends: cfg.Backends}}, cfg.Routes...)
+	all := append([]config.Route{{Algorithm: cfg.Algorithm, Backends: cfg.Backends, Allow: cfg.Allow, Users: cfg.Users}}, cfg.Routes...)
 	var routes []proxy.Route
 	for i, rc := range all {
 		if len(rc.Backends) == 0 {
 			continue // no catch-all: requests matching no route get a 404
 		}
-		rt := proxy.Route{Name: rc.Name, Hosts: rc.Host, Path: rc.Path, StripPrefix: rc.StripPrefix}
+		policy, err := access.NewPolicy(rc.Name, rc.Allow, rc.Users)
+		if err != nil {
+			return nil, err
+		}
+		rt := proxy.Route{Name: rc.Name, Hosts: rc.Host, Path: rc.Path, StripPrefix: rc.StripPrefix, Access: policy}
 		for _, bc := range rc.Backends {
 			u, err := url.Parse(bc.URL)
 			if err != nil {
@@ -70,13 +75,13 @@ func New(cfg *config.Config, version string) (*App, error) {
 			rt.Backends = append(rt.Backends, b)
 			a.Backends = append(a.Backends, b)
 		}
-		var err error
 		if rt.Balancer, err = balancer.New(rc.Algorithm, rt.Backends); err != nil {
 			return nil, err
 		}
 		routes = append(routes, rt)
 		a.Routes = append(a.Routes, admin.RouteInfo{
 			Name: rt.Name, Hosts: rt.Hosts, Path: rt.Path, StripPrefix: rt.StripPrefix, Backends: names(rt.Backends),
+			Allow: policy.AllowString(), Users: policy.Users(),
 		})
 	}
 

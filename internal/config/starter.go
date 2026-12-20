@@ -29,6 +29,11 @@ algorithm: round_robin
 # backends. Point the names at this machine first, in your router's DNS or
 # your hosts file. Names ending in .localhost work on this computer at once.
 %s
+# Who may use the apps. lan = devices on your network. To add a password,
+# run  unilb -hash-password  and paste the result under users:.
+%s# users:
+#   yourname: pbkdf2-sha256$600000$...
+
 # UniLB asks each backend for this page every few seconds. 2xx or 3xx = up.
 health_check:
   path: /
@@ -63,8 +68,9 @@ const exampleRoutes = `# routes:
 #       - url: http://192.168.1.21:5000
 `
 
-// Starter returns a ready-to-edit config file for these backends and routes.
-func Starter(backends []Backend, routes []Route) []byte {
+// Starter returns a ready-to-edit config file for these backends, routes
+// and allow list.
+func Starter(backends []Backend, routes []Route, allow []string) []byte {
 	if len(backends) == 0 && len(routes) == 0 {
 		backends = exampleBackends
 	}
@@ -99,7 +105,22 @@ func Starter(backends []Backend, routes []Route) []byte {
 		}
 		routeBlock = toYAML(map[string]any{"routes": list})
 	}
-	return fmt.Appendf(nil, starterTemplate, backendBlock, routeBlock)
+	allowBlock := "# allow: [lan]\n"
+	if len(allow) > 0 {
+		allowBlock = toYAML(map[string]any{"allow": yamlFlow(allow)})
+	}
+	return fmt.Appendf(nil, starterTemplate, backendBlock, routeBlock, allowBlock)
+}
+
+// yamlFlow writes a list on one line: [lan, 10.0.0.0/8].
+type yamlFlow []string
+
+func (f yamlFlow) MarshalYAML() (any, error) {
+	n := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
+	for _, s := range f {
+		n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: s})
+	}
+	return n, nil
 }
 
 // toYAML marshals v with 2-space indents, so names and URLs come out
@@ -121,7 +142,7 @@ func hostOf(raw string) string {
 }
 
 // WriteStarter writes Starter(backends) to path, but never over an existing file.
-func WriteStarter(path string, backends []Backend, routes []Route) error {
+func WriteStarter(path string, backends []Backend, routes []Route, allow []string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("%s already exists: not overwriting it (delete it, or use -config to pick another name)", path)
@@ -129,7 +150,7 @@ func WriteStarter(path string, backends []Backend, routes []Route) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(Starter(backends, routes)); err != nil {
+	if _, err := f.Write(Starter(backends, routes, allow)); err != nil {
 		f.Close()
 		return err
 	}

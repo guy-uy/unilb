@@ -27,6 +27,15 @@ The first release. Everything below is new.
 - `GET /routes` in the admin API. Paths with `.` or `..` segments are
   redirected or refused, so they can't slip past a route.
 
+### Access control
+- `allow:` keeps an app to your network (`lan`), this machine, or listed
+  addresses and networks; `-allow lan` on the command line.
+- `users:` puts an app behind a login. Passwords are stored as PBKDF2-SHA256
+  hashes (`unilb -hash-password`, input hidden), checked in constant time,
+  and never forwarded to the app. Ten wrong guesses in a minute lock that
+  address out for the rest of the minute.
+- Rules at the top apply to every route without its own.
+
 ### Control plane
 - Advisors: built-in rules, or a local model through Ollama with a fallback
   to the rules.

@@ -21,6 +21,14 @@ program, configured the same way.
 | `log.access: true` | config | One line per request (or the `-access-log` flag). Off by default. |
 | `proxy.max_body_size` | config | Largest upload accepted, e.g. `100MB`. Off by default. |
 | `admin.allowed_hosts` | config | Extra names the dashboard may be opened by when it has no token. |
+| `allow` | config | Who may use the apps: `lan`, `localhost`, `any`, IPs and networks (or the `-allow` flag). Per route too. |
+| `users` | config | Name and password hash pairs (`unilb -hash-password`). Visitors must log in. Per route too. |
+
+Password hashes under `users:` may live in the config file: they can't be
+turned back into passwords, but keep the file readable by you only anyway.
+Inside a container every visitor can appear to come from the container
+network's gateway, a private address, so `allow: [lan]` lets everyone in
+there: rely on passwords instead.
 
 Secrets go in the **environment**, never in the config file: config files get
 committed, copied and shared, and a token in one leaks with it.

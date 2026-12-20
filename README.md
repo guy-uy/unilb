@@ -131,6 +131,43 @@ and use their own health page and algorithm: see the `routes:` section of
 On the dashboard each backend shows the address it serves, and the AI only
 compares backends of the same app with each other.
 
+### Keep an app private
+
+**Only devices on your network:** `-allow lan` (or `allow: [lan]` in the
+config). Phones and laptops at home get in; a request from the internet, say
+through a forwarded router port, gets "403 forbidden". `lan` means the
+private address ranges (192.168.x.x, 10.x.x.x, 172.16-31.x.x, their IPv6
+equivalents) and this machine. You can also list addresses and networks:
+`allow: [lan, 100.64.0.0/10]` adds devices on your Tailscale network.
+
+**A password:** make a hash of it (typing is hidden):
+
+```sh
+unilb -hash-password
+```
+
+and put it in `config.yaml`, at the top (every app) or in one route:
+
+```yaml
+routes:
+  - host: nas.home.lan
+    allow: [lan]                 # optional: also only from home
+    users:
+      guy: pbkdf2-sha256$600000$...   # paste the hash here
+    backends:
+      - url: http://192.168.1.21:5000
+```
+
+The browser then shows a login box. The password stays with UniLB: the app
+behind it never sees it. After 10 wrong guesses in a minute, that address
+waits a minute. Rules at the top apply to every route without its own;
+`allow: [any]` and `users: {}` make one route public again.
+
+Browsers send the password with every request, so on plain HTTP anyone on
+your network could read it. Use it over HTTPS, or for apps only you reach.
+If UniLB runs in Docker Desktop, every visitor looks like the same internal
+address, so `lan` can't tell them apart: use a password there.
+
 ### Give machines different shares
 
 In `config.yaml`, `weight` is each backend's share. With weights 3 and 1, the
@@ -200,7 +237,7 @@ How the AI was chosen and measured: [docs/ai-advisor.md](docs/ai-advisor.md).
 
 Settings come from three places. The first one wins:
 
-1. **Command line:** backends, `-route`, `-listen`, `-health`, `-access-log`.
+1. **Command line:** backends, `-route`, `-allow`, `-listen`, `-health`, `-access-log`.
 2. **Environment:** `UNILB_BACKENDS`, `UNILB_ADMIN_TOKEN`, `UNILB_CONFIG`, `TZ`.
 3. **The config file:** `config.yaml`, or the path in `-config`.
 
@@ -213,6 +250,8 @@ Settings come from three places. The first one wins:
 | `unilb -config FILE` | use another config file |
 | `unilb -listen :80` | the address visitors connect to (default `:8080`) |
 | `unilb -health /healthz` | the page health checks ask for |
+| `unilb -allow lan` | only devices on your network may connect (or addresses/networks, comma-separated) |
+| `unilb -hash-password` | make a password hash for `users:` in the config |
 | `unilb -access-log` | log every request |
 | `unilb -version` | print the version |
 
@@ -293,6 +332,8 @@ token, send `Authorization: Bearer <token>`.
 
 - **The dashboard** listens on this machine only, refuses to start exposed
   without a token, and rejects cross-site requests and DNS rebinding.
+- **Your apps** can be limited to your home network and put behind a
+  password, stored only as a slow hash, with wrong guesses slowed down.
 - **The proxy** cuts off frozen backends and stalling clients, can cap upload
   sizes, never blames a backend for a client's broken request, and replaces
   spoofed client-IP headers.
@@ -343,7 +384,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change, and
 - [x] Container image, Compose, systemd, Kubernetes, signed releases
 - [x] Hardening: timeouts, upload limits, DNS-rebinding protection, access log
 - [x] Routing by domain and path: one address per app
-- [ ] Access control: LAN-only apps, password protection
+- [x] Access control: LAN-only apps, password protection
 - [ ] HTTPS with a local certificate authority
 - [ ] Saved settings, config reload, Prometheus metrics
 - [ ] Docker auto-discovery

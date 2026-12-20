@@ -29,6 +29,7 @@ import (
 	// everywhere, even in minimal containers and on Windows.
 	_ "time/tzdata"
 
+	"github.com/guy-uy/unilb/internal/access"
 	"github.com/guy-uy/unilb/internal/app"
 	"github.com/guy-uy/unilb/internal/config"
 	"github.com/guy-uy/unilb/internal/demo"
@@ -50,6 +51,15 @@ func main() {
 		routes = append(routes, r)
 		return err
 	})
+	var allow []string
+	flag.Func("allow", "who may connect: lan (devices on your network), localhost, or addresses/networks, comma-separated", func(s string) error {
+		for e := range strings.SplitSeq(s, ",") {
+			allow = append(allow, strings.TrimSpace(e))
+		}
+		_, err := access.ParseAllow(allow)
+		return err
+	})
+	hashPw := flag.Bool("hash-password", false, "ask for a password and print the hash to put under users: in the config file")
 	initMode := flag.Bool("init", false, "write a starter config file (with the backends given, if any) and exit")
 	demoMode := flag.Bool("demo", false, "run three built-in demo backends and send them some traffic")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -68,12 +78,18 @@ func main() {
 	defer stop()
 
 	// Backends from the command line: "unilb host:port name=http://host:port ..."
-	o := config.Overrides{Listen: *listen, HealthPath: *healthPath, AccessLog: *accessLog, Routes: routes}
+	if *hashPw {
+		if err := hashPassword(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	o := config.Overrides{Listen: *listen, HealthPath: *healthPath, AccessLog: *accessLog, Routes: routes, Allow: allow}
 	if args := flag.Args(); len(args) > 0 {
 		o.Backends = config.ParseBackends(strings.Join(args, ","))
 	}
 	if *initMode {
-		if err := config.WriteStarter(*configPath, o.Backends, o.Routes); err != nil {
+		if err := config.WriteStarter(*configPath, o.Backends, o.Routes, o.Allow); err != nil {
 			log.Fatal(err)
 		}
 		fmt.Printf("Wrote %s. Edit it, then start UniLB in this folder with:  unilb\n", *configPath)
@@ -164,6 +180,8 @@ func usage() {
 Usage:
   unilb [flags] BACKEND...        balance traffic across these backends
   unilb -route HOST=BACKEND ...    one address per app (HOST/PATH=... or /PATH=... too)
+  unilb -allow lan ...            only devices on your network may connect
+  unilb -hash-password            make a password hash for users: in the config
   unilb -demo                     try it with three built-in backends
   unilb -init [BACKEND...]        write a starter config.yaml to edit
   unilb                           start from config.yaml in this folder
@@ -196,6 +214,11 @@ func banner(cfg *config.Config, proxyURL, adminURL string, demoMode bool) {
   Backends    %d, %s
   AI          %s
 `, fullVersion(), proxyURL, adminURL, lock, backendCount(cfg), strings.ReplaceAll(cfg.Algorithm, "_", " "), ai)
+	if len(cfg.Backends) > 0 {
+		if note := accessNote(cfg.Allow, cfg.Users); note != "" {
+			fmt.Fprintf(os.Stderr, "  Access      %s\n", strings.Trim(note, " ()"))
+		}
+	}
 	for i, r := range cfg.Routes {
 		label := "Routes"
 		if i > 0 {
@@ -205,7 +228,7 @@ func banner(cfg *config.Config, proxyURL, adminURL string, demoMode bool) {
 		for _, b := range r.Backends {
 			names = append(names, b.Name)
 		}
-		fmt.Fprintf(os.Stderr, "  %-11s %s -> %s\n", label, r.Name, strings.Join(names, ", "))
+		fmt.Fprintf(os.Stderr, "  %-11s %s -> %s%s\n", label, r.Name, strings.Join(names, ", "), accessNote(r.Allow, r.Users))
 	}
 	if len(cfg.Routes) > 0 && len(cfg.Backends) == 0 {
 		fmt.Fprintf(os.Stderr, "  %-11s anything else gets a 404\n", "")
@@ -215,6 +238,21 @@ func banner(cfg *config.Config, proxyURL, adminURL string, demoMode bool) {
 	}
 	fmt.Fprintln(os.Stderr, "\n  Press Ctrl+C to stop.")
 	fmt.Fprintln(os.Stderr)
+}
+
+// accessNote describes who may use an app, like " (lan only, password)".
+func accessNote(allow []string, users map[string]string) string {
+	var bits []string
+	if list, err := access.ParseAllow(allow); err == nil && list != nil {
+		bits = append(bits, list.String()+" only")
+	}
+	if len(users) > 0 {
+		bits = append(bits, "password")
+	}
+	if len(bits) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(bits, ", ") + ")"
 }
 
 // backendCount counts the backends of every route.

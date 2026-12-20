@@ -53,6 +53,22 @@ backends:
 #       - name: nas
 #         url: http://192.168.1.21:5000
 
+# Who may use the apps (optional). These apply to the backends above and to
+# every route that doesn't set its own allow/users.
+#
+# allow: [lan]          # lan = devices on your network and this machine;
+#                       # also localhost, any, IPs and networks (100.64.0.0/10)
+# users:                # visitors must log in. Values are hashes: make one
+#   guy: pbkdf2-sha256$600000$...   # with  unilb -hash-password
+#
+# A route can have its own, e.g.:
+#   - host: nas.home.lan
+#     allow: [lan]
+#     users: {guy: "pbkdf2-sha256$600000$..."}
+#   - host: blog.example.com
+#     allow: [any]      # public, even if the top says lan
+#     users: {}         # no password, even if the top has users
+
 health_check:
   path: /health            # URL the LB calls on each backend
   interval: 2s             # how often to check

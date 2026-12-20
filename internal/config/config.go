@@ -14,16 +14,23 @@ import (
 	"strings"
 	"time"
 
+	"github.com/guy-uy/unilb/internal/access"
 	"gopkg.in/yaml.v3"
 )
 
 // Config is the whole config file, turned into a Go struct.
 // The `yaml:"..."` tags tell the YAML library which key maps to which field.
 type Config struct {
-	Listen      string      `yaml:"listen"`
-	Algorithm   string      `yaml:"algorithm"`
-	Backends    []Backend   `yaml:"backends"`
-	Routes      []Route     `yaml:"routes"`
+	Listen    string    `yaml:"listen"`
+	Algorithm string    `yaml:"algorithm"`
+	Backends  []Backend `yaml:"backends"`
+	Routes    []Route   `yaml:"routes"`
+
+	// Allow and Users protect the backends above, and every route that
+	// doesn't set its own (see Route).
+	Allow []string          `yaml:"allow"`
+	Users map[string]string `yaml:"users"`
+
 	HealthCheck HealthCheck `yaml:"health_check"`
 	Proxy       Proxy       `yaml:"proxy"`
 	Admin       Admin       `yaml:"admin"`
@@ -150,6 +157,14 @@ type Route struct {
 	// Algorithm for this route. Default: the top-level algorithm.
 	Algorithm string    `yaml:"algorithm"`
 	Backends  []Backend `yaml:"backends"`
+
+	// Allow lists who may connect: "lan" (devices on your network),
+	// "localhost", "any", addresses and networks like 100.64.0.0/10.
+	// Default: the top-level allow (no list = anyone).
+	Allow []string `yaml:"allow"`
+	// Users must log in with a password. Values are hashes made by
+	// unilb -hash-password. Default: the top-level users; {} = none.
+	Users map[string]string `yaml:"users"`
 }
 
 // HostList is one host name or a list of them. In YAML both work:
@@ -261,6 +276,7 @@ type HealthCheck struct {
 //	unilb http://10.0.0.5:3000 http://10.0.0.6:3000   (Backends)
 //	unilb -listen :80 ...                              (Listen)
 type Overrides struct {
+	Allow      []string // -allow lan
 	Backends   []Backend
 	Routes     []Route
 	Listen     string
@@ -302,6 +318,9 @@ func LoadWith(path string, o Overrides) (*Config, error) {
 	}
 	if o.Listen != "" {
 		cfg.Listen = o.Listen
+	}
+	if len(o.Allow) > 0 {
+		cfg.Allow = o.Allow
 	}
 	if o.AccessLog {
 		cfg.Log.Access = true
@@ -454,6 +473,14 @@ func (c *Config) applyDefaults() {
 		if r.HealthPath == "" {
 			r.HealthPath = c.HealthCheck.Path
 		}
+		// A route without its own rules gets the top-level ones. "allow: [any]"
+		// or "users: {}" opt a route out.
+		if r.Allow == nil {
+			r.Allow = c.Allow
+		}
+		if r.Users == nil {
+			r.Users = c.Users
+		}
 	}
 }
 
@@ -463,6 +490,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("at least one backend is required: list them under backends: or set %s", BackendsEnv)
 	}
 	if err := c.validateRoutes(); err != nil {
+		return err
+	}
+	if _, err := access.NewPolicy("", c.Allow, c.Users); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
@@ -579,6 +609,9 @@ func (c *Config) validateRoutes() error {
 		}
 		if !strings.HasPrefix(r.HealthPath, "/") {
 			return fmt.Errorf("%s: health_path must start with /", where)
+		}
+		if _, err := access.NewPolicy(r.Name, r.Allow, r.Users); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
 		}
 		switch r.Algorithm {
 		case "round_robin", "weighted_round_robin", "least_connections":

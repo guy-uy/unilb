@@ -60,6 +60,8 @@ type RouteInfo struct {
 	Path        string   `json:"path,omitempty"`  // empty = any path
 	StripPrefix bool     `json:"strip_prefix,omitempty"`
 	Backends    []string `json:"backends"`
+	Allow       string   `json:"allow"`           // who may connect: "any", "lan", ...
+	Users       []string `json:"users,omitempty"` // who may log in (names only)
 }
 
 // uiFiles is the web dashboard. go:embed copies these files INTO the

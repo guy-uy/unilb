@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/guy-uy/unilb/internal/access"
 	"github.com/guy-uy/unilb/internal/balancer"
 )
 
@@ -49,9 +50,10 @@ type Options struct {
 // Route is one group of backends and the requests it takes (see route.go).
 type Route struct {
 	Name        string
-	Hosts       []string // "photos.home.lan", "*.home.lan"; empty = any host
-	Path        string   // a prefix like "/api"; "" = any path
-	StripPrefix bool     // forward /api/users as /users
+	Hosts       []string       // "photos.home.lan", "*.home.lan"; empty = any host
+	Path        string         // a prefix like "/api"; "" = any path
+	StripPrefix bool           // forward /api/users as /users
+	Access      *access.Policy // who may use it; nil = anyone
 	Balancer    balancer.Balancer
 	Backends    []*balancer.Backend
 }
@@ -60,6 +62,7 @@ type Route struct {
 type Handler struct {
 	routes []*Route
 	opts   Options
+	gate   *access.Gate
 
 	// One ReverseProxy per backend. Each one has its target baked in, and
 	// its own Transport (connection settings), so later a cloud backend can
@@ -81,7 +84,7 @@ func NewRouter(routes []Route, opts Options) *Handler {
 	if opts.ConnectTimeout == 0 {
 		opts.ConnectTimeout = 2 * time.Second
 	}
-	h := &Handler{opts: opts, proxies: make(map[*balancer.Backend]*httputil.ReverseProxy)}
+	h := &Handler{opts: opts, gate: access.NewGate(), proxies: make(map[*balancer.Backend]*httputil.ReverseProxy)}
 	for i := range routes {
 		rt := &routes[i]
 		h.routes = append(h.routes, rt)
@@ -127,6 +130,10 @@ func (h *Handler) newReverseProxy(be *balancer.Backend, rt *Route) *httputil.Rev
 	return &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(r *httputil.ProxyRequest) {
+			if rt.Access.HasPassword() {
+				// The password was for UniLB: the app behind it never sees it.
+				r.Out.Header.Del("Authorization")
+			}
 			if rt.StripPrefix {
 				stripPrefix(r.Out.URL, rt.Path) // before SetURL, which adds the backend's own path
 			}
@@ -220,6 +227,9 @@ func (h *Handler) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.route = rt.Name
+	if _, ok := h.gate.Check(w, r, rt.Access); !ok {
+		return
+	}
 
 	var tried []*balancer.Backend
 	for n := 1; n <= h.opts.MaxAttempts; n++ {

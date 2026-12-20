@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/guy-uy/unilb/internal/access"
 	"github.com/guy-uy/unilb/internal/balancer"
 )
 
@@ -116,4 +117,48 @@ func mustUnescape(p string) string {
 		panic(err)
 	}
 	return s
+}
+
+// A protected route checks the visitor before anything reaches the app,
+// and the app never sees the password, which was meant for UniLB.
+func TestRouteAccess(t *testing.T) {
+	var sawAuth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuth = append(sawAuth, r.Header.Get("Authorization"))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	be := balancer.NewBackend("photos", u, 1)
+	hash, err := access.HashPassword("s3cret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := access.NewPolicy("photos", []string{"lan"}, map[string]string{"guy": hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewRouter([]Route{{Name: "photos", Access: policy, Backends: []*balancer.Backend{be}, Balancer: balancer.NewRoundRobin([]*balancer.Backend{be})}}, Options{})
+
+	send := func(ip, user, password string) int {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = ip + ":50000"
+		if user != "" {
+			req.SetBasicAuth(user, password)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := send("203.0.113.9", "guy", "s3cret"); code != http.StatusForbidden {
+		t.Errorf("from outside: %d, want 403", code)
+	}
+	if code := send("192.168.1.5", "", ""); code != http.StatusUnauthorized {
+		t.Errorf("no password: %d, want 401", code)
+	}
+	if code := send("192.168.1.5", "guy", "s3cret"); code != http.StatusOK {
+		t.Errorf("right password: %d, want 200", code)
+	}
+	if len(sawAuth) != 1 || sawAuth[0] != "" {
+		t.Errorf("the app got %d requests, Authorization %q: want 1 without the password", len(sawAuth), sawAuth)
+	}
 }

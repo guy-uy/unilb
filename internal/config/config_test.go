@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/guy-uy/unilb/internal/access"
 )
 
 func write(t *testing.T, yaml string) string {
@@ -210,7 +212,7 @@ func TestParseByteSize(t *testing.T) {
 // and never overwrite an existing file.
 func TestStarter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := WriteStarter(path, ParseBackends(`localhost:3000,api=10.0.0.6:8080,"odd: name"=10.0.0.7`), nil); err != nil {
+	if err := WriteStarter(path, ParseBackends(`localhost:3000,api=10.0.0.6:8080,"odd: name"=10.0.0.7`), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(path)
@@ -224,13 +226,13 @@ func TestStarter(t *testing.T) {
 	if cfg.HealthCheck.Path != "/" || cfg.Control.Advisor != "rules" {
 		t.Errorf("health path %q, advisor %q", cfg.HealthCheck.Path, cfg.Control.Advisor)
 	}
-	if err := WriteStarter(path, nil, nil); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if err := WriteStarter(path, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("overwrote an existing file: %v", err)
 	}
 
 	// No backends given: an example to edit, still a valid file.
 	path = filepath.Join(t.TempDir(), "config.yaml")
-	if err := WriteStarter(path, nil, nil); err != nil {
+	if err := WriteStarter(path, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if cfg, err := Load(path); err != nil || cfg.Backends[0].URL != "http://localhost:3000" {
@@ -333,11 +335,63 @@ func TestParseRoute(t *testing.T) {
 func TestStarterWithRoutes(t *testing.T) {
 	r, _ := ParseRoute("photos.lan=10.0.0.5:2283")
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := WriteStarter(path, nil, []Route{r}); err != nil {
+	if err := WriteStarter(path, nil, []Route{r}, []string{"lan", "100.64.0.0/10"}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(path)
-	if err != nil || len(cfg.Backends) != 0 || cfg.Routes[0].Host[0] != "photos.lan" || cfg.Routes[0].Backends[0].URL != "http://10.0.0.5:2283" {
+	if err != nil || len(cfg.Backends) != 0 || cfg.Routes[0].Host[0] != "photos.lan" || cfg.Routes[0].Backends[0].URL != "http://10.0.0.5:2283" ||
+		len(cfg.Allow) != 2 || cfg.Routes[0].Allow[1] != "100.64.0.0/10" {
 		t.Errorf("starter with routes: %v %+v", err, cfg)
+	}
+}
+
+func TestAccessRules(t *testing.T) {
+	hash, err := access.HashPassword("pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(write(t, minimal+fmt.Sprintf(`
+allow: [lan]
+users: {guy: "%s"}
+routes:
+  - host: a.lan
+    backends: [{url: http://10.0.0.5}]
+  - host: public.lan
+    allow: [any]
+    users: {}
+    backends: [{url: http://10.0.0.6}]
+  - host: vpn.lan
+    allow: [lan, 100.64.0.0/10]
+    backends: [{url: http://10.0.0.7}]
+`, hash)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inherits, public, vpn := cfg.Routes[0], cfg.Routes[1], cfg.Routes[2]
+	if len(inherits.Allow) != 1 || inherits.Users["guy"] == "" {
+		t.Errorf("a route without rules should get the top-level ones: %+v", inherits)
+	}
+	if public.Allow[0] != "any" || len(public.Users) != 0 {
+		t.Errorf(`"allow: [any]" and "users: {}" should opt out: %+v`, public)
+	}
+	if len(vpn.Allow) != 2 || vpn.Users["guy"] == "" {
+		t.Errorf("its own allow, the top-level users: %+v", vpn)
+	}
+
+	for name, yaml := range map[string]string{
+		"bad allow":           "allow: [everyone]\n",
+		"plain password":      "users: {guy: hunter2}\n",
+		"bad allow in route":  "routes:\n  - {host: a.lan, allow: [10.0.0.0/99], backends: [{url: http://10.0.0.5}]}\n",
+		"plain pw in a route": "routes:\n  - {host: a.lan, users: {guy: hunter2}, backends: [{url: http://10.0.0.5}]}\n",
+	} {
+		if _, err := Load(write(t, minimal+yaml)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+
+	// -allow on the command line replaces the file's.
+	cfg, err = LoadWith(write(t, minimal+"allow: [10.0.0.0/8]\n"), Overrides{Allow: []string{"localhost"}})
+	if err != nil || len(cfg.Allow) != 1 || cfg.Allow[0] != "localhost" {
+		t.Errorf("-allow: %v %v", err, cfg.Allow)
 	}
 }
