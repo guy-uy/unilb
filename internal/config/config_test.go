@@ -204,3 +204,35 @@ func TestParseByteSize(t *testing.T) {
 		}
 	}
 }
+
+// unilb -init: the file it writes must load as-is, keep the backends given,
+// and never overwrite an existing file.
+func TestStarter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := WriteStarter(path, ParseBackends(`localhost:3000,api=10.0.0.6:8080,"odd: name"=10.0.0.7`)); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("starter config doesn't load: %v", err)
+	}
+	b := cfg.Backends
+	if len(b) != 3 || b[0].Name != "localhost:3000" || b[1].Name != "api" || b[1].URL != "http://10.0.0.6:8080" || b[2].Name != `"odd: name"` {
+		t.Errorf("backends = %+v", b)
+	}
+	if cfg.HealthCheck.Path != "/" || cfg.Control.Advisor != "rules" {
+		t.Errorf("health path %q, advisor %q", cfg.HealthCheck.Path, cfg.Control.Advisor)
+	}
+	if err := WriteStarter(path, nil); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("overwrote an existing file: %v", err)
+	}
+
+	// No backends given: an example to edit, still a valid file.
+	path = filepath.Join(t.TempDir(), "config.yaml")
+	if err := WriteStarter(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := Load(path); err != nil || cfg.Backends[0].URL != "http://localhost:3000" {
+		t.Errorf("example starter: %v", err)
+	}
+}

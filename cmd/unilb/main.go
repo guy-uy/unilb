@@ -2,6 +2,7 @@
 //
 //	unilb http://10.0.0.5:3000 http://10.0.0.6:3000   balance these, no file needed
 //	unilb -demo                                        try it with built-in backends
+//	unilb -init localhost:3000                         write a starter config.yaml to edit
 //	unilb -config config.yaml                          everything from a file
 //	unilb -version                                     print the version
 //	unilb -healthcheck                                 exit 0 if the running LB is alive (for Docker)
@@ -42,6 +43,7 @@ func main() {
 	listen := flag.String("listen", "", "address for the proxy, e.g. :80 (default :8080)")
 	healthPath := flag.String("health", "", "path the health check asks for (default / for backends given here, /health in a config file)")
 	accessLog := flag.Bool("access-log", false, "log every request (or log.access: true in the config file)")
+	initMode := flag.Bool("init", false, "write a starter config file (with the backends given, if any) and exit")
 	demoMode := flag.Bool("demo", false, "run three built-in demo backends and send them some traffic")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	healthcheck := flag.Bool("healthcheck", false, "check that the running load balancer is alive, then exit 0 (yes) or 1 (no)")
@@ -62,6 +64,13 @@ func main() {
 	o := config.Overrides{Listen: *listen, HealthPath: *healthPath, AccessLog: *accessLog}
 	if args := flag.Args(); len(args) > 0 {
 		o.Backends = config.ParseBackends(strings.Join(args, ","))
+	}
+	if *initMode {
+		if err := config.WriteStarter(*configPath, o.Backends); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("Wrote %s. Edit it, then start UniLB in this folder with:  unilb\n", *configPath)
+		return
 	}
 	if *demoMode {
 		if len(o.Backends) > 0 {
@@ -148,7 +157,8 @@ func usage() {
 Usage:
   unilb [flags] BACKEND...        balance traffic across these backends
   unilb -demo                     try it with three built-in backends
-  unilb -config config.yaml       read everything from a file
+  unilb -init [BACKEND...]        write a starter config.yaml to edit
+  unilb                           start from config.yaml in this folder
 
 A BACKEND is a URL, optionally named: localhost:3000, http://10.0.0.5,
 web-2=https://10.0.0.6:8443. Settings not given here come from the

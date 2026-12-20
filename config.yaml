@@ -1,4 +1,5 @@
-# Universal Load Balancer config
+# UniLB: the full configuration reference. Every option is explained here.
+# To start a new config instead, run:  unilb -init
 
 # Address the load balancer listens on. ":8080" means port 8080 on every network interface.
 listen: ":8080"
