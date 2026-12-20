@@ -94,6 +94,10 @@ The first release. Everything below is new.
 - `unilb -init`: writes a short, commented starter config.
 - `-listen`, `-health` and `-access-log` flags; a startup banner.
 
+### Documentation
+- `docs/guide.md`: UniLB explained from zero, every feature in plain
+  words, with a troubleshooting table and self-check questions.
+
 ### Security
 - Admin API on localhost by default; it refuses to start exposed without a
   token. Constant-time token checks, CSRF protection, a strict CSP, and

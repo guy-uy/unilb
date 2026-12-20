@@ -16,6 +16,7 @@ import (
 // lives in config.yaml in the repository.
 const starterTemplate = `# UniLB configuration. Start UniLB in this folder with:  unilb
 # Every option, explained: https://github.com/guy-uy/unilb/blob/main/config.yaml
+# While UniLB runs, saving this file applies it within seconds.
 
 # Where visitors connect. ":8080" = port 8080 on every network interface.
 listen: ":8080"

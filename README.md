@@ -7,6 +7,9 @@ friend's laptop. It spreads the traffic, routes around failures, and an
 optional *local* AI suggests how to rebalance, explained in plain English.
 Nothing changes unless you approve it, or until you let it act on its own.
 
+New to reverse proxies? [**UniLB, explained from zero**](docs/guide.md)
+walks through every feature in plain words.
+
 [![CI](https://github.com/guy-uy/unilb/actions/workflows/ci.yml/badge.svg)](https://github.com/guy-uy/unilb/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8?logo=go&logoColor=white)
 ![Image](https://img.shields.io/badge/image-%3C20%20MB-2496ED?logo=docker&logoColor=white)
@@ -78,8 +81,9 @@ unilb -init localhost:3000 localhost:3001   # writes a short, commented config.y
 unilb                                       # starts from config.yaml in this folder
 ```
 
-Edit `config.yaml` and restart. The full reference of every option, each
-explained, is [`config.yaml`](config.yaml) in this repository.
+Edit `config.yaml` and save: UniLB applies it within seconds, no restart.
+The full reference of every option, each explained, is
+[`config.yaml`](config.yaml) in this repository.
 
 ## Using UniLB
 
@@ -313,6 +317,7 @@ wins: UniLB notes what the file said when you made each change.
 | `UNILB_ADMIN_TOKEN` | protects the dashboard and admin API (required when they're reachable from other machines) |
 | `UNILB_BACKENDS` | backends without a config file: `web-1=http://10.0.0.5,web-2=http://10.0.0.6` |
 | `UNILB_CONFIG` | path of the config file |
+| `UNILB_DATA_DIR` | where UniLB keeps its CA and your saved dashboard changes (default: `unilb` in your user config folder) |
 | `TZ` | time zone for policy hours, e.g. `Europe/London` |
 
 Defaults that protect you, all changeable in `config.yaml`:
@@ -422,11 +427,15 @@ cmd/advisor-eval    the advisor benchmark
 internal/proxy      routing, forwarding, retries, timeouts and limits
 internal/balancer   backends, stats, algorithms
 internal/health     active and passive health checks
+internal/access     allowlists, password hashes, the login limiter
+internal/certs      the local CA, certificates, the /unilb-ca page
 internal/control    advisors (rules, Ollama), verification, guardrails, modes
 internal/admin      admin API, auth and the dashboard (internal/admin/ui)
+internal/metrics    the Prometheus /metrics page
+internal/state      saving and restoring dashboard changes
 internal/config     config file, defaults, validation, -init
 internal/demo       the built-in demo backends and traffic
-internal/app        wiring; end-to-end tests
+internal/app        wiring, live reload; end-to-end tests
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change, and
