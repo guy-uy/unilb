@@ -16,7 +16,7 @@ program, configured the same way.
 | `UNILB_ADMIN_TOKEN` | environment | Protects the admin API and dashboard. **Required** whenever the admin port can be reached from another machine, which is always the case in a container. At least 16 characters: `openssl rand -hex 24`. |
 | `UNILB_BACKENDS` | environment | Backends without a config file: `web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80`. Replaces the file's list. |
 | `UNILB_CONFIG` | environment | Path of the config file (same as `-config`). |
-| `UNILB_DATA_DIR` | environment | Where UniLB keeps files it makes, like the local CA. The image and the systemd unit set `/var/lib/unilb`: keep it on a volume. |
+| `UNILB_DATA_DIR` | environment | Where UniLB keeps files it makes: the local CA, and `state.json` with your dashboard changes. The image and the systemd unit set `/var/lib/unilb`: keep it on a volume. |
 | `TZ` | environment | Time zone for policy hours like "09:00-18:00". Containers default to UTC. Example: `TZ=Europe/London`. |
 | `log.format: json` | config | One JSON object per log line, for log collectors. The container image sets it. |
 | `log.access: true` | config | One line per request (or the `-access-log` flag). Off by default. |

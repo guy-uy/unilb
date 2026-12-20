@@ -89,6 +89,10 @@ type Options struct {
 
 	// Metrics writes the Prometheus metrics for GET /metrics.
 	Metrics func(io.Writer)
+
+	// OnChange is called after a weight, lock, mode or policy changes
+	// (UniLB saves them, so a restart keeps them).
+	OnChange func()
 }
 
 // NewHandler returns the admin API as an http.Handler.
@@ -130,6 +134,11 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 		writeJSON(w, http.StatusOK, out)
 	})
 
+	changed := func() {
+		if opts.OnChange != nil {
+			opts.OnChange()
+		}
+	}
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
 		if opts.Metrics == nil {
 			http.NotFound(w, r)
@@ -166,6 +175,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 		old := b.Weight()
 		b.SetWeight(*body.Weight)
 		log.Printf("admin: %s weight %d -> %d", b.Name, old, *body.Weight)
+		changed()
 		writeJSON(w, http.StatusOK, map[string]int{"old_weight": old, "weight": *body.Weight})
 	})
 
@@ -188,6 +198,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			b.SetScale(100)
 		}
 		log.Printf("admin: %s locked=%v", b.Name, *body.Locked)
+		changed()
 		writeJSON(w, http.StatusOK, map[string]any{"name": b.Name, "locked": b.Locked(), "scale": b.Scale()})
 	})
 
@@ -209,6 +220,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			return
 		}
 		ctrl.SetMode(mode)
+		changed()
 		writeJSON(w, http.StatusOK, map[string]control.Mode{"mode": mode})
 	})
 
@@ -258,6 +270,7 @@ func NewHandler(backends []*balancer.Backend, ctrl *control.Controller, opts Opt
 			return
 		}
 		ctrl.SetPolicy(*body.Policy)
+		changed()
 		writeJSON(w, http.StatusOK, map[string]string{"policy": *body.Policy})
 	})
 

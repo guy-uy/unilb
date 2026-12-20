@@ -81,8 +81,10 @@ backends:
 #   cert_file: /path/fullchain.pem   # or: your own certificate, reloaded
 #   key_file:  /path/privkey.pem     #     when the files change
 #
-# Where UniLB keeps files it makes (the local CA). Default: UNILB_DATA_DIR,
-# else "unilb" in your user config folder.
+# Where UniLB keeps files it makes: the local CA, and state.json with the
+# changes you make on the dashboard (weights, locks, AI mode and policy),
+# so they survive a restart. Default: UNILB_DATA_DIR, else "unilb" in your
+# user config folder.
 # data_dir: /var/lib/unilb
 
 health_check:

@@ -145,6 +145,7 @@ func main() {
 	log.Printf("time zone: %s (%s), local time %s: policy hours use this clock",
 		cmp.Or(os.Getenv("TZ"), "system default"), zone, time.Now().Format("15:04"))
 
+	cfg.Ephemeral = *demoMode // the demo's backends shouldn't leave saved settings behind
 	if *demoMode && cfg.HTTPS.Enabled() {
 		off := false
 		cfg.HTTPS.Redirect = &off // the demo's own traffic uses plain HTTP

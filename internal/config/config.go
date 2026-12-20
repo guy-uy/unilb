@@ -42,6 +42,9 @@ type Config struct {
 	// DataDir is where UniLB keeps files it makes, like the local CA.
 	// Default: UNILB_DATA_DIR, else "unilb" in your user config folder.
 	DataDir string `yaml:"data_dir"`
+
+	// Ephemeral (the demo) writes nothing to the data folder.
+	Ephemeral bool `yaml:"-"`
 }
 
 // HTTPS serves the apps over https:// as well.

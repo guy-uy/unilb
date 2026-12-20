@@ -274,8 +274,13 @@ Prometheus on another machine needs the admin port reachable there:
 Settings come from three places. The first one wins:
 
 1. **Command line:** backends, `-route`, `-allow`, `-https`, `-listen`, `-health`, `-access-log`.
-2. **Environment:** `UNILB_BACKENDS`, `UNILB_ADMIN_TOKEN`, `UNILB_CONFIG`, `TZ`.
+2. **Environment:** `UNILB_BACKENDS`, `UNILB_ADMIN_TOKEN`, `UNILB_CONFIG`, `UNILB_DATA_DIR`, `TZ`.
 3. **The config file:** `config.yaml`, or the path in `-config`.
+
+**Changes you make on the dashboard are kept** (weights, locks, the AI's
+mode and policy) in `state.json` in the data folder, and come back after a
+restart. If you later change the same setting in the config file, the file
+wins: UniLB notes what the file said when you made each change.
 
 | Command | What it does |
 |---|---|

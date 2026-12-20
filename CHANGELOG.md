@@ -57,6 +57,13 @@ The first release. Everything below is new.
   route by status class; requests that matched no route; AI mode and
   pending suggestions; build info, uptime and Go memory. No new dependency.
 
+### Saved settings
+- Weights, locks, the AI mode and the policy changed through the dashboard
+  or API are saved to `state.json` in the data folder (atomically: write,
+  sync, rename) and restored at startup. Each value records what the
+  config file said when it was changed, so a later edit of that setting
+  in the file wins. The AI's scale is not saved; `-demo` saves nothing.
+
 ### Control plane
 - Advisors: built-in rules, or a local model through Ollama with a fallback
   to the rules.

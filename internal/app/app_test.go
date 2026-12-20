@@ -24,6 +24,7 @@ import (
 
 	"crypto/tls"
 	"crypto/x509"
+	"github.com/guy-uy/unilb/internal/balancer"
 	"github.com/guy-uy/unilb/internal/config"
 	"regexp"
 )
@@ -112,6 +113,9 @@ admin:
   listen: "127.0.0.1:0"
 `)
 	y.WriteString(opts.extra)
+	if !strings.Contains(opts.extra, "data_dir:") {
+		fmt.Fprintf(&y, "data_dir: %q\n", t.TempDir()) // never the real user folder
+	}
 	if !strings.Contains(opts.extra, "control:") {
 		y.WriteString("control:\n  mode: \"off\"\n")
 	}
@@ -424,7 +428,7 @@ func TestPortAlreadyInUse(t *testing.T) {
 
 	b := newBackend(t, "a")
 	path := filepath.Join(t.TempDir(), "c.yaml")
-	y := fmt.Sprintf("listen: %q\nbackends:\n  - name: a\n    url: %s\n", taken.Addr().String(), b.srv.URL)
+	y := fmt.Sprintf("listen: %q\ndata_dir: %q\nbackends:\n  - name: a\n    url: %s\n", taken.Addr().String(), t.TempDir(), b.srv.URL)
 	if err := os.WriteFile(path, []byte(y), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -769,5 +773,98 @@ func TestMetrics(t *testing.T) {
 		if !strings.HasPrefix(l, "# ") && !line.MatchString(l) {
 			t.Errorf("not a valid line: %q", l)
 		}
+	}
+}
+
+// ---------- saved settings ----------
+
+// Changes made on the dashboard survive a restart, unless the config file
+// was edited since: then the file wins.
+func TestSettingsSurviveRestart(t *testing.T) {
+	a, b := newBackend(t, "a"), newBackend(t, "b")
+	dir, data := t.TempDir(), t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	writeConfig := func(weightA int) {
+		y := fmt.Sprintf(`listen: "127.0.0.1:0"
+data_dir: %q
+admin: {listen: "127.0.0.1:0"}
+control: {mode: "off"}
+backends:
+  - {name: a, url: %s, weight: %d}
+  - {name: b, url: %s}
+`, data, a.srv.URL, weightA, b.srv.URL)
+		if err := os.WriteFile(path, []byte(y), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func() *App {
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lb, err := New(cfg, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lb.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return lb
+	}
+	stop := func(lb *App) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = lb.Shutdown(ctx)
+	}
+	put := func(lb *App, path, body string) {
+		req, _ := http.NewRequest("PUT", "http://"+lb.AdminAddr()+path, strings.NewReader(body))
+		req.Host = "localhost"
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("PUT %s: %d", path, resp.StatusCode)
+		}
+	}
+	byName := func(lb *App) map[string]*balancer.Backend {
+		m := map[string]*balancer.Backend{}
+		for _, be := range lb.Backends {
+			m[be.Name] = be
+		}
+		return m
+	}
+
+	writeConfig(1)
+	lb := start()
+	put(lb, "/backends/a/weight", `{"weight": 5}`)
+	put(lb, "/backends/b/lock", `{"locked": true}`)
+	put(lb, "/control/mode", `{"mode": "auto"}`)
+	put(lb, "/control/policy", `{"policy": "keep b low at night"}`)
+	stop(lb)
+
+	lb = start()
+	be := byName(lb)
+	if st := lb.Control.Status(); be["a"].Weight() != 5 || !be["b"].Locked() || st.Mode != "auto" || st.Policy != "keep b low at night" {
+		t.Errorf("after restart: weight %d, locked %v, mode %s, policy %q", be["a"].Weight(), be["b"].Locked(), st.Mode, st.Policy)
+	}
+	// Back to the file's value: nothing left to remember for it.
+	put(lb, "/backends/b/lock", `{"locked": false}`)
+	stop(lb)
+	saved, _ := os.ReadFile(filepath.Join(data, "state.json"))
+	if strings.Contains(string(saved), `"locked"`) {
+		t.Errorf("an unlock back to the default should be forgotten:\n%s", saved)
+	}
+
+	// You edit the file: your new weight wins over the dashboard's 5.
+	writeConfig(2)
+	lb = start()
+	defer stop(lb)
+	if w := byName(lb)["a"].Weight(); w != 2 {
+		t.Errorf("after editing the file: weight %d, want the file's 2", w)
+	}
+	if lb.Control.Status().Mode != "auto" {
+		t.Error("the mode wasn't touched in the file: it should still be restored")
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/guy-uy/unilb/internal/control"
 	"github.com/guy-uy/unilb/internal/health"
 	"github.com/guy-uy/unilb/internal/proxy"
+	"github.com/guy-uy/unilb/internal/state"
 )
 
 // App is one running load balancer.
@@ -45,6 +46,12 @@ type App struct {
 	// CA is UniLB's local certificate authority, when HTTPS uses it.
 	CA *certs.Authority
 
+	// Saved settings (state.go).
+	fileWeight map[string]int // each backend's weight in the config file
+	statePath  string         // "" = don't save
+	saved      state.State
+	stateMu    sync.Mutex
+
 	proxyLn, adminLn, httpsLn net.Listener
 	started                   time.Time
 	cancel                    context.CancelFunc
@@ -54,7 +61,7 @@ type App struct {
 
 // New builds everything but starts nothing.
 func New(cfg *config.Config, version string) (*App, error) {
-	a := &App{cfg: cfg, version: version, errs: make(chan error, 3), started: time.Now()}
+	a := &App{cfg: cfg, version: version, errs: make(chan error, 3), started: time.Now(), fileWeight: map[string]int{}}
 
 	// The top-level backends are the catch-all route; each configured route
 	// is a group of its own, with its own balancer.
@@ -76,6 +83,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 			}
 			b := balancer.NewBackend(bc.Name, u, bc.WeightOrDefault())
 			b.Platform, b.Notes = bc.Platform, bc.Notes
+			a.fileWeight[b.Name] = bc.WeightOrDefault()
 			if i > 0 {
 				b.Route, b.HealthPath = rc.Name, rc.HealthPath
 			}
@@ -132,11 +140,12 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Policy:       cfg.Control.Policy,
 		FeedbackFile: cfg.Control.FeedbackFile,
 	})
+	a.restoreState()
 
 	a.admin = &http.Server{
 		Handler: admin.NewHandler(a.Backends, a.Control, admin.Options{
 			Version: version, Token: cfg.Admin.Token, AllowedHosts: cfg.Admin.AllowedHosts, Routes: a.Routes,
-			Metrics: a.writeMetrics,
+			Metrics: a.writeMetrics, OnChange: a.saveState,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
