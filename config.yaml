@@ -39,6 +39,10 @@ health_check:
 proxy:
   max_attempts: 3          # backends one request may try; only GET/HEAD/OPTIONS are retried
   connect_timeout: 2s      # give up connecting to a backend after this long
+  response_timeout: 2m     # a backend must START answering within this (long downloads and streams are fine)
+  client_timeout: 60s      # a client may stall this long mid-upload or mid-download before being cut off
+                           # (uploads must also average 240 bytes/s after that; -1s turns a limit off)
+  # max_body_size: 100MB   # largest upload accepted. Off by default: photo and file apps upload big files
 
 control:
   # The control plane looks at the stats every `interval` and adjusts each
@@ -99,3 +103,4 @@ admin:
 
 log:
   format: text # "json" for log collectors (Docker, Loki, CloudWatch...)
+  access: false # true = one line per request (or start with -access-log); query strings are never logged

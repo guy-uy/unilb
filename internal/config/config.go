@@ -4,9 +4,11 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +33,10 @@ type Log struct {
 	// Format: "text" (readable, for a terminal) or "json" (one JSON object per
 	// line, for log collectors like Docker, Loki or CloudWatch).
 	Format string `yaml:"format"`
+
+	// Access logs one line per request (client, method, host, path, status,
+	// size, time, backend). Off by default: busy sites write a lot of lines.
+	Access bool `yaml:"access"`
 }
 
 // Control configures the control plane (the part that tunes traffic on its own).
@@ -137,6 +143,23 @@ type Proxy struct {
 	// Keep it short: a machine that's switched off often doesn't refuse the
 	// connection, it just never answers, and we want to move on fast.
 	ConnectTimeout time.Duration `yaml:"connect_timeout"`
+
+	// ResponseTimeout is how long a backend may take to START answering
+	// (default 2m). A frozen backend can't hold a visitor forever; long
+	// downloads and live streams aren't affected once they've started.
+	// A negative value (-1s) means no limit.
+	ResponseTimeout time.Duration `yaml:"response_timeout"`
+
+	// ClientTimeout is how long a client may stall while uploading, or while
+	// refusing to read the answer (default 60s, like nginx). It's measured
+	// between two pieces of data, so big files at a normal speed are fine.
+	// A negative value (-1s) means no limit.
+	ClientTimeout time.Duration `yaml:"client_timeout"`
+
+	// MaxBodySize is the largest upload accepted, e.g. "100MB" or "2GB".
+	// Off by default: photo and file apps at home upload big files, and
+	// UniLB streams uploads instead of holding them in memory.
+	MaxBodySize ByteSize `yaml:"max_body_size"`
 }
 
 // HealthCheck controls how often and how strictly backends are checked.
@@ -157,6 +180,7 @@ type Overrides struct {
 	Backends   []Backend
 	Listen     string
 	HealthPath string
+	AccessLog  bool
 }
 
 // Load reads the file at path, fills in defaults, and checks the result.
@@ -191,6 +215,9 @@ func LoadWith(path string, o Overrides) (*Config, error) {
 	}
 	if o.Listen != "" {
 		cfg.Listen = o.Listen
+	}
+	if o.AccessLog {
+		cfg.Log.Access = true
 	}
 	switch {
 	case o.HealthPath != "":
@@ -296,6 +323,12 @@ func (c *Config) applyDefaults() {
 	if c.Proxy.ConnectTimeout == 0 {
 		c.Proxy.ConnectTimeout = 2 * time.Second
 	}
+	if c.Proxy.ResponseTimeout == 0 {
+		c.Proxy.ResponseTimeout = 2 * time.Minute
+	}
+	if c.Proxy.ClientTimeout == 0 {
+		c.Proxy.ClientTimeout = 60 * time.Second
+	}
 	hc := &c.HealthCheck
 	if hc.Path == "" {
 		hc.Path = "/health"
@@ -349,6 +382,9 @@ func (c *Config) validate() error {
 	}
 	if c.Proxy.MaxAttempts < 1 {
 		return errors.New("proxy.max_attempts must be at least 1")
+	}
+	if c.Proxy.ConnectTimeout < 0 {
+		return errors.New("proxy.connect_timeout can't be negative")
 	}
 	ctl := c.Control
 	switch ctl.Mode {
@@ -424,4 +460,39 @@ func IsLoopback(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// ByteSize is an amount of data written the human way: "512KB", "100MB",
+// "2GB", or a plain number of bytes. 1 KB = 1024 bytes, as in nginx.
+type ByteSize int64
+
+// UnmarshalYAML lets the config file say max_body_size: 100MB.
+func (b *ByteSize) UnmarshalYAML(n *yaml.Node) error {
+	v, err := ParseByteSize(n.Value)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", n.Line, err)
+	}
+	*b = v
+	return nil
+}
+
+// ParseByteSize reads "100MB", "1.5GB", "4096" (bytes) or "0" (no limit).
+func ParseByteSize(s string) (ByteSize, error) {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	units := []struct {
+		suffix string
+		size   float64
+	}{{"TB", 1 << 40}, {"GB", 1 << 30}, {"MB", 1 << 20}, {"KB", 1 << 10}, {"B", 1}}
+	mult := 1.0
+	for _, u := range units {
+		if rest, ok := strings.CutSuffix(s, u.suffix); ok {
+			s, mult = strings.TrimSpace(rest), u.size
+			break
+		}
+	}
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil || n < 0 || math.IsInf(n, 0) || math.IsNaN(n) {
+		return 0, fmt.Errorf("size must look like 100MB, 2GB or a number of bytes, got %q", s)
+	}
+	return ByteSize(n * mult), nil
 }

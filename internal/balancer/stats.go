@@ -53,6 +53,11 @@ func (s *Stats) Done(took time.Duration, failed bool) {
 	}
 }
 
+// Abandon is called instead of Done when a request ended before the backend
+// could show anything: the client gave up, or its own request was broken.
+// It neither counts as a failure nor feeds the latency average.
+func (s *Stats) Abandon() { s.inFlight.Add(-1) }
+
 // InFlight returns how many requests this backend is handling right now.
 func (s *Stats) InFlight() int64 { return s.inFlight.Load() }
 

@@ -157,8 +157,50 @@ func TestCommandLineOverrides(t *testing.T) {
 		t.Errorf("-health should win: %v %+v", err, cfg)
 	}
 
+	if cfg, err := LoadWith(missing, Overrides{Backends: o.Backends, AccessLog: true}); err != nil || !cfg.Log.Access {
+		t.Errorf("-access-log should turn the access log on: %v", err)
+	}
+
 	// Without backends from anywhere, a missing file is still an error.
 	if _, err := LoadWith(missing, Overrides{Listen: ":8000"}); err == nil {
 		t.Error("missing file and no backends must fail")
+	}
+}
+
+func TestProxyLimits(t *testing.T) {
+	cfg, err := Load(write(t, minimal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.Proxy
+	if p.ResponseTimeout != 2*time.Minute || p.ClientTimeout != time.Minute || p.MaxBodySize != 0 || cfg.Log.Access {
+		t.Errorf("defaults: %+v, access log %v", p, cfg.Log.Access)
+	}
+
+	cfg, err = Load(write(t, minimal+"proxy:\n  max_body_size: 100MB\n  response_timeout: -1s\nlog:\n  access: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Proxy.MaxBodySize != 100<<20 || cfg.Proxy.ResponseTimeout >= 0 || !cfg.Log.Access {
+		t.Errorf("got %+v, access %v", cfg.Proxy, cfg.Log.Access)
+	}
+	if _, err := Load(write(t, minimal+"proxy:\n  max_body_size: lots\n")); err == nil {
+		t.Error("max_body_size: lots should be refused")
+	}
+}
+
+func TestParseByteSize(t *testing.T) {
+	for in, want := range map[string]ByteSize{
+		"0": 0, "4096": 4096, "512KB": 512 << 10, "100MB": 100 << 20, "100 mb": 100 << 20,
+		"1.5GB": 3 << 29, "2GB": 2 << 30, "1TB": 1 << 40, "10B": 10,
+	} {
+		if got, err := ParseByteSize(in); err != nil || got != want {
+			t.Errorf("%q = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "MB", "-1MB", "ten", "1XB", "NaN"} {
+		if _, err := ParseByteSize(bad); err == nil {
+			t.Errorf("%q should be refused", bad)
+		}
 	}
 }

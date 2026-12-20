@@ -41,6 +41,7 @@ func main() {
 	configPath := flag.String("config", cmp.Or(os.Getenv("UNILB_CONFIG"), "config.yaml"), "path to the config file (or set UNILB_CONFIG)")
 	listen := flag.String("listen", "", "address for the proxy, e.g. :80 (default :8080)")
 	healthPath := flag.String("health", "", "path the health check asks for (default / for backends given here, /health in a config file)")
+	accessLog := flag.Bool("access-log", false, "log every request (or log.access: true in the config file)")
 	demoMode := flag.Bool("demo", false, "run three built-in demo backends and send them some traffic")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	healthcheck := flag.Bool("healthcheck", false, "check that the running load balancer is alive, then exit 0 (yes) or 1 (no)")
@@ -58,7 +59,7 @@ func main() {
 	defer stop()
 
 	// Backends from the command line: "unilb host:port name=http://host:port ..."
-	o := config.Overrides{Listen: *listen, HealthPath: *healthPath}
+	o := config.Overrides{Listen: *listen, HealthPath: *healthPath, AccessLog: *accessLog}
 	if args := flag.Args(); len(args) > 0 {
 		o.Backends = config.ParseBackends(strings.Join(args, ","))
 	}

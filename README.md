@@ -168,7 +168,10 @@ On `127.0.0.1:9090` by default. When a token is set, send
 ## Security
 
 Secure by default: the admin API listens on this machine only, refuses to
-start exposed without a token, and rejects cross-site requests. The image
+start exposed without a token, and rejects cross-site requests and DNS
+rebinding. The proxy cuts off frozen backends and stalling clients, can cap
+upload sizes, never blames a backend for a client's broken request, and
+replaces spoofed client-IP headers. The image
 has no shell and runs unprivileged. Releases are signed and come with build
 provenance. Found a vulnerability? Please report it privately: see
 [SECURITY.md](SECURITY.md).
@@ -214,3 +217,4 @@ internal/app        wiring; end-to-end tests
 - [ ] TLS termination and mTLS to backends
 - [ ] Shared state for running several replicas
 - [ ] Prometheus metrics
+- [ ] Access log in the dashboard

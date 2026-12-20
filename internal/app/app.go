@@ -64,9 +64,13 @@ func New(cfg *config.Config, version string) (*App, error) {
 	}
 	a.proxy = &http.Server{
 		Handler: proxy.New(algo, a.Backends, proxy.Options{
-			MaxAttempts:    cfg.Proxy.MaxAttempts,
-			ConnectTimeout: cfg.Proxy.ConnectTimeout,
-			OnFailure:      a.checker.ReportFailure, // passive health checks
+			MaxAttempts:     cfg.Proxy.MaxAttempts,
+			ConnectTimeout:  cfg.Proxy.ConnectTimeout,
+			ResponseTimeout: max(cfg.Proxy.ResponseTimeout, 0), // negative = no limit
+			ClientTimeout:   max(cfg.Proxy.ClientTimeout, 0),
+			MaxBodySize:     int64(cfg.Proxy.MaxBodySize),
+			AccessLog:       cfg.Log.Access,
+			OnFailure:       a.checker.ReportFailure, // passive health checks
 		}),
 		// Protects against clients that send headers very slowly to tie up
 		// the server (the "Slowloris" attack).

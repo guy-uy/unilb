@@ -87,3 +87,12 @@ func TestProbeStatusRule(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// Health checks must reach the backends themselves, even if the machine
+// has an HTTP_PROXY setting meant for something else.
+func TestHealthChecksIgnoreHTTPProxy(t *testing.T) {
+	c := NewChecker(nil, config.HealthCheck{Timeout: time.Second})
+	if c.client.Transport.(*http.Transport).Proxy != nil {
+		t.Error("health checks would follow HTTP_PROXY")
+	}
+}

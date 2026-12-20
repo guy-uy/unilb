@@ -18,6 +18,9 @@ program, configured the same way.
 | `UNILB_CONFIG` | environment | Path of the config file (same as `-config`). |
 | `TZ` | environment | Time zone for policy hours like "09:00-18:00". Containers default to UTC. Example: `TZ=Europe/London`. |
 | `log.format: json` | config | One JSON object per log line, for log collectors. The container image sets it. |
+| `log.access: true` | config | One line per request (or the `-access-log` flag). Off by default. |
+| `proxy.max_body_size` | config | Largest upload accepted, e.g. `100MB`. Off by default. |
+| `admin.allowed_hosts` | config | Extra names the dashboard may be opened by when it has no token. |
 
 Secrets go in the **environment**, never in the config file: config files get
 committed, copied and shared, and a token in one leaks with it.

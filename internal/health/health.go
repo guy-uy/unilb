@@ -51,13 +51,22 @@ func NewChecker(backends []*balancer.Backend, cfg config.HealthCheck) *Checker {
 		backends: backends,
 		cfg:      cfg,
 		client: &http.Client{
-			Timeout: cfg.Timeout,
+			Timeout:   cfg.Timeout,
+			Transport: directTransport(),
 			// Don't follow redirects: "/" redirecting to a login page means
 			// the app is up, and the login page may live on another host.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		streaks: streaks,
 	}
+}
+
+// directTransport is Go's default transport without the HTTP_PROXY setting:
+// health checks must reach the backends themselves, never a proxy in between.
+func directTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
 }
 
 // Run checks all backends right away, then again every interval,
