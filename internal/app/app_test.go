@@ -104,10 +104,12 @@ func startLB(t *testing.T, opts lbOptions, backends ...*backend) *App {
 			fmt.Fprintf(&y, "    weight: %d\n", opts.weights[i])
 		}
 	}
+	// Quick, but with slack: a busy CI machine can pause for 50 ms, and one
+	// slow answer must not take a backend out in the middle of a test.
 	y.WriteString(`health_check:
-  interval: 100ms
-  timeout: 50ms
-  unhealthy_threshold: 1
+  interval: 200ms
+  timeout: 190ms
+  unhealthy_threshold: 2
   healthy_threshold: 1
 admin:
   listen: "127.0.0.1:0"
