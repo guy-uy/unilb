@@ -6,7 +6,7 @@ All notable changes to UniLB are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-21
+## [0.1.0] - 2026-12-22
 
 The first release. Everything below is new.
 

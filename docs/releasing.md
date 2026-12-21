@@ -46,11 +46,11 @@ rest again before each release.
 
 ### Going public (**by hand**, first release only, in this order)
 - [x] Choose a license and add it as `LICENSE` (MIT): without one, nobody may legally use the code
-- [ ] Rename the repository to `unilb`: every link, the Go module and the signature checks use that name
-- [ ] Make the repository public: provenance attestations and CodeQL need it
-- [ ] Turn on private vulnerability reporting, secret scanning and push protection (Settings → Advanced Security)
+- [x] Rename the repository to `unilb`: every link, the Go module and the signature checks use that name
+- [x] Make the repository public: provenance attestations and CodeQL need it
+- [x] Turn on private vulnerability reporting, secret scanning and push protection (Settings → Advanced Security)
 - [ ] Protect `main`: changes through pull requests, CI must pass
-- [ ] Date the changelog section, then tag (below)
+- [x] Date the changelog section, then tag (below)
 - [ ] After the workflow: make the `unilb` package public (Packages → unilb → Package settings), as GitHub creates it private
 - [ ] Run the README's install commands once on a clean machine
 
