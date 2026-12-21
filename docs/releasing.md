@@ -49,10 +49,10 @@ rest again before each release.
 - [x] Rename the repository to `unilb`: every link, the Go module and the signature checks use that name
 - [x] Make the repository public: provenance attestations and CodeQL need it
 - [x] Turn on private vulnerability reporting, secret scanning and push protection (Settings → Advanced Security)
-- [ ] Protect `main`: changes through pull requests, CI must pass
+- [x] Protect `main`: changes through pull requests, CI must pass
 - [x] Date the changelog section, then tag (below)
-- [ ] After the workflow: make the `unilb` package public (Packages → unilb → Package settings), as GitHub creates it private
-- [ ] Run the README's install commands once on a clean machine
+- [x] After the workflow: check that the `unilb` package is public (Packages → unilb → Package settings)
+- [x] Run the README's install commands once on a clean machine
 
 ## Every release
 
