@@ -70,9 +70,9 @@ The first release. Everything below is new.
 ### Live config reload
 - Saving `config.yaml` applies it within a few seconds; so do SIGHUP,
   `systemctl reload` and `POST /reload`. A new configuration is built and
-  started on the same ports (a shared accept loop hands connections to
-  whichever server is current), so no connection is refused; the old one
-  finishes its requests, and open WebSockets keep going. Unchanged
+  put behind the same ports in one step, so no request is refused or
+  dropped: those in progress finish on the old one, open WebSockets keep
+  going, and new rules also hold on connections that are already open. Unchanged
   backends keep their health, stats and AI scale. A config with a mistake
   is refused and the running one stays, unchanged. The AI's cooldowns,
   snoozed suggestions and history carry over.

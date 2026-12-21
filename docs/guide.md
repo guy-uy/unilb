@@ -418,10 +418,11 @@ newcomers follow the new board.
 2. It builds a complete new setup from the file. **If the file has a
    mistake, it's refused**, the reason goes to the log, and the running
    setup keeps working.
-3. The new setup takes over **the same ports**. One small piece of code
-   (`listener.go`) owns each port and hands new connections to whichever
-   setup is current, so the door never closes, not even for a millisecond.
-4. The old setup finishes the requests it has (up to 30 s), then stops.
+3. The new setup goes behind **the same ports**. The part that listens
+   (`port.go`) stays; only what answers behind it is swapped, in one step.
+   The door never closes, and nobody standing in it is sent away.
+4. Requests already in progress finish on the old setup. The next one,
+   even on a connection that was already open, gets the new rules.
 5. Backends you didn't change are **carried over** with their health,
    statistics and AI scale. Only new or changed ones start fresh.
 
