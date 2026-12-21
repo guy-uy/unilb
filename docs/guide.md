@@ -189,7 +189,7 @@ unilb -route photos.localhost=192.168.1.20:2283 -route wiki.localhost=192.168.1.
 Open `http://photos.localhost:8080`. Names ending in `.localhost` always
 point to your own computer, so this works with no setup. For real names
 like `photos.home.lan`, add them to your router's DNS or a hosts file
-(README, "One address per app").
+([how](usage.md#one-address-per-app-home-lab)).
 
 **How it works** (`internal/proxy/route.go`): a route matches a **host** (the
 name), a **path** (`/api`), or both. When several routes match, the most
@@ -324,14 +324,15 @@ Open **http://127.0.0.1:9090**. You see:
 **How it's protected** (`internal/admin`):
 
 - It listens on **this computer only** (127.0.0.1) by default. To open it
-  from another device, you must set a **token** (a long random password);
-  UniLB refuses to start with an exposed dashboard and no token.
+  from another device, listen on `:9090`: it then asks for a **token** (a
+  long random password). UniLB makes one by itself, and
+  `unilb -show-token` prints it, so the dashboard is never open by accident.
 - It rejects requests from other websites and **DNS rebinding**: a trick
   where a malicious web page makes your browser talk to `127.0.0.1` under
   another name. The dashboard checks the name it's addressed by.
 
 Everything the dashboard does goes through the **admin API**: `GET /backends`,
-`PUT /backends/{name}/weight`, and so on (the list is in the README). Scripts
+`PUT /backends/{name}/weight`, and so on (the list is in [reference.md](reference.md#admin-api)). Scripts
 can use it too.
 
 ### 5.8 The AI co-pilot (control plane)
@@ -531,7 +532,7 @@ and the tests (`*_test.go`) show each piece in action.
 | 429 too many requests | 10 wrong passwords in a minute from this address | wait a minute |
 | Browser warns "not secure" on HTTPS | this device doesn't trust UniLB's CA yet | open `/unilb-ca` on port 8080 from that device |
 | A config change didn't apply | the file has a mistake | the log says why; the old config is still running |
-| Dashboard unreachable from the phone | it listens on this computer only | set a token and `admin.listen: ":9090"` (README) |
+| Dashboard unreachable from the phone | it listens on this computer only | set `admin.listen: ":9090"`, then log in with the token from `unilb -show-token` |
 
 ## 9. Check yourself
 

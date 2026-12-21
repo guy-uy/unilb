@@ -97,14 +97,20 @@ The first release. Everything below is new.
 - `unilb -demo`: built-in backends and traffic.
 - `unilb -init`: writes a short, commented starter config.
 - `-listen`, `-health` and `-access-log` flags; a startup banner.
+- Installers for Linux and macOS (`install.sh`) and Windows (`install.ps1`)
+  that verify checksums; `install.sh --service` sets up a systemd service
+  with its config in one command, upgrades it and removes it.
+- A dashboard reachable from other machines gets a random token by itself;
+  `unilb -show-token` prints it. `docker run` needs no settings.
+- `deploy/compose.apps.yaml`: UniLB in front of your own Compose services.
 
 ### Documentation
 - `docs/guide.md`: UniLB explained from zero, every feature in plain
   words, with a troubleshooting table and self-check questions.
+- `docs/usage.md` (recipes), `docs/reference.md`, `docs/releasing.md`.
 
 ### Security
-- Admin API on localhost by default; it refuses to start exposed without a
-  token. Constant-time token checks, CSRF protection, a strict CSP, and
+- Admin API on localhost by default, never exposed without a token. Constant-time token checks, CSRF protection, a strict CSP, and
   protection from DNS rebinding.
 - The proxy limits how long a backend may take to start answering and how
   long a client may stall. Uploads must keep a minimum speed, and their size

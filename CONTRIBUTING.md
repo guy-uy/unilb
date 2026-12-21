@@ -29,6 +29,34 @@ put both results in the pull request:
 go run ./cmd/advisor-eval -runs 3 -advisors "rules,ollama:gemma4:e4b-it-qat@low"
 ```
 
+## How the code is organised
+
+The end-to-end tests run the real load balancer against real backends:
+backends dying and coming back, a POST that must not be retried, big uploads
+and streams, graceful shutdown under load, the AI going offline, hundreds of
+concurrent requests while settings change, and replays of attacks (broken
+uploads, stalling clients, DNS rebinding). CI runs them on Linux, Windows and
+macOS with the race detector, plus a vulnerability scan, a workflow security
+audit and a container smoke test.
+
+```
+cmd/unilb           the program
+cmd/testbackend     a fake backend (-delay simulates a slow machine)
+cmd/advisor-eval    the advisor benchmark
+internal/proxy      routing, forwarding, retries, timeouts and limits
+internal/balancer   backends, stats, algorithms
+internal/health     active and passive health checks
+internal/access     allowlists, password hashes, the login limiter
+internal/certs      the local CA, certificates, the /unilb-ca page
+internal/control    advisors (rules, Ollama), verification, guardrails, modes
+internal/admin      admin API, auth and the dashboard (internal/admin/ui)
+internal/metrics    the Prometheus /metrics page
+internal/state      saving and restoring dashboard changes
+internal/config     config file, defaults, validation, -init
+internal/demo       the built-in demo backends and traffic
+internal/app        wiring, live reload; end-to-end tests
+```
+
 ## Pull requests
 
 - One topic per pull request, with tests for new behaviour.
