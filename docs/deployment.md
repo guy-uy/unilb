@@ -13,10 +13,10 @@ program, configured the same way.
 
 | Setting | Where | Why |
 |---|---|---|
-| `UNILB_ADMIN_TOKEN` | environment | Protects the admin API and dashboard. **Required** whenever the admin port can be reached from another machine, which is always the case in a container. At least 16 characters: `openssl rand -hex 24`. |
+| `UNILB_ADMIN_TOKEN` | environment | Protects the admin API and dashboard. At least 16 characters. Without it, UniLB makes a random one whenever the admin port can be reached from another machine (always the case in a container), keeps it in the data folder, and prints it with `unilb -show-token`. |
 | `UNILB_BACKENDS` | environment | Backends without a config file: `web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80`. Replaces the file's list. |
 | `UNILB_CONFIG` | environment | Path of the config file (same as `-config`). |
-| `UNILB_DATA_DIR` | environment | Where UniLB keeps files it makes: the local CA, and `state.json` with your dashboard changes. The image and the systemd unit set `/var/lib/unilb`: keep it on a volume. |
+| `UNILB_DATA_DIR` | environment | Where UniLB keeps files it makes: the local CA, the dashboard token, and `state.json` with your dashboard changes. The image and the systemd unit set `/var/lib/unilb`: keep it on a volume. |
 | `TZ` | environment | Time zone for policy hours like "09:00-18:00". Containers default to UTC. Example: `TZ=Europe/London`. |
 | `log.format: json` | config | One JSON object per log line, for log collectors. The container image sets it. |
 | `log.access: true` | config | One line per request (or the `-access-log` flag). Off by default. |
@@ -44,25 +44,28 @@ Two endpoints on the admin port need no token, because orchestrators call them:
 
 ## 1. Docker
 
-The image is about 19 MB: our binary on top of
+The image is a 6 MB download (23 MB unpacked): our binary on top of
 [distroless](https://github.com/GoogleContainerTools/distroless), which has no
 shell and no package manager. It runs as an unprivileged user (65532).
 
 ```sh
 docker run -d --name unilb \
   -p 8080:8080 -p 127.0.0.1:9090:9090 \
-  -e UNILB_BACKENDS="web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80" \
-  -e UNILB_ADMIN_TOKEN="$(openssl rand -hex 24)" \
   -e TZ=Europe/London \
   -v unilb-data:/var/lib/unilb \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
   --restart unless-stopped \
-  ghcr.io/guy-uy/unilb:0.1.0
+  ghcr.io/guy-uy/unilb:0.1.0 web-1=10.0.0.5:80 web-2=10.0.0.6:80
+
+docker exec unilb unilb -show-token    # paste it into http://localhost:9090
 ```
 
+- After the image name comes what you'd type after `unilb`: backends,
+  `-route ...`, `-https`. Or use `-e UNILB_BACKENDS="web-1=http://10.0.0.5:80"`.
 - `-p 127.0.0.1:9090:9090` publishes the dashboard on this machine only. The
   traffic port `8080` stays open to the network.
-- The volume keeps the AI feedback dataset when the container is replaced.
+- The volume keeps the token, the local CA and your dashboard changes when the
+  container is replaced.
 - `--read-only --cap-drop ALL`: the container can't modify itself and has no
   Linux privileges. It doesn't need any.
 - To reach a server on the same machine from inside a container, use
@@ -80,16 +83,22 @@ connections and waits up to 15 s for requests that are still running.
 
 ## 2. Docker Compose
 
-[`compose.yaml`](../compose.yaml) is a complete demo: the load balancer plus
+**In front of your own apps:** copy
+[`deploy/compose.apps.yaml`](../deploy/compose.apps.yaml) next to them and
+list them as routes. UniLB reaches containers in the same file by their
+service name, so your apps no longer need published ports of their own: the
+only way in is through UniLB.
+
+**The demo:** [`compose.yaml`](../compose.yaml) runs the load balancer plus
 three fake backends, one of them slow.
 
 ```sh
-printf 'UNILB_ADMIN_TOKEN=%s\nTZ=Europe/London\n' "$(openssl rand -hex 24)" > .env
 docker compose up --build
+docker compose exec lb unilb -show-token    # in another terminal
 ```
 
 - Traffic: http://localhost:8080
-- Dashboard: http://localhost:9090 (paste the token from `.env`)
+- Dashboard: http://localhost:9090 (paste the token)
 
 With the **local AI advisor** (adds Ollama, downloads a ~5 GB model once):
 
@@ -107,25 +116,35 @@ For real servers, replace the backends in
 
 ## 3. Linux service (systemd)
 
-Each [release](https://github.com/guy-uy/unilb/releases) has archives
+One command installs the program and the service. After `--service` comes
+what you'd type after `unilb`; it's written to `/etc/unilb/config.yaml`:
+
+```sh
+curl -fsSL https://github.com/guy-uy/unilb/releases/latest/download/install.sh | sudo sh -s -- --service -listen :80 -route photos.home.lan=192.168.1.20:2283
+```
+
+Edit that file and save: it applies on its own. Run
+`... | sudo sh -s -- --service` again to upgrade (your config and data stay),
+and `... | sudo sh -s -- --uninstall` to remove it.
+
+Prefer to do it by hand? Each [release](https://github.com/guy-uy/unilb/releases) has archives
 for Linux (amd64, arm64, armv7 for Raspberry Pi), Windows and macOS. Each
 archive contains the `unilb` binary, a sample config and the service file.
 
 ```sh
 tar xzf unilb_0.1.0_linux_amd64.tar.gz
 sudo install -m 0755 unilb /usr/local/bin/unilb
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin unilb
 sudo install -d /etc/unilb
-sudo install -m 0640 config.yaml /etc/unilb/config.yaml   # then edit it
-printf 'UNILB_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 24)" | sudo tee /etc/unilb/env > /dev/null
-sudo chmod 0600 /etc/unilb/env
+sudo install -m 0640 -g unilb config.yaml /etc/unilb/config.yaml   # then edit it
 sudo cp deploy/systemd/unilb.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now unilb
 journalctl -u unilb -f
 ```
 
 The service file ([`deploy/systemd/unilb.service`](../deploy/systemd/unilb.service))
-runs the load balancer as a throwaway user with a read-only system and no
-privileges. It restarts the load balancer if it crashes and gives it 20 s to
+runs the load balancer as its own user with a read-only system; its only
+privilege is listening on ports below 1024. It restarts the load balancer if it crashes and gives it 20 s to
 drain on stop. Set `feedback_file: /var/lib/unilb/feedback.jsonl`: that
 folder is the only one it may write to.
 
@@ -146,7 +165,7 @@ kubectl -n unilb port-forward deploy/unilb 9090    # dashboard
 To change the config, edit the ConfigMap and `kubectl apply` it: no
 rollout needed. Kubernetes updates the mounted file within about a minute,
 and UniLB applies it on its own (see "Change the config while it runs" in
-the README). Keep it mounted as a folder, as here: a `subPath` mount never
+[usage.md](usage.md#change-the-config-while-it-runs)). Keep it mounted as a folder, as here: a `subPath` mount never
 receives updates.
 
 It runs **one replica**. The control plane keeps its pending suggestions and
@@ -156,43 +175,10 @@ state between replicas is on the roadmap.
 The manifest is validated against the Kubernetes schemas with `kubeconform`,
 but it hasn't been deployed to a live cluster yet.
 
-## How releases work (CD)
+## Verifying a release
 
-```
-git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
-```
-
-Pushing a version tag starts [`.github/workflows/release.yml`](../.github/workflows/release.yml):
-
-1. **Verify.** Vet and race-detector tests run again on the exact tagged
-   commit. A tag on a broken commit never becomes a release.
-2. **Build once.** [GoReleaser](https://goreleaser.com) compiles static
-   binaries for 7 platforms with the version stamped in (`unilb -version`).
-   `-trimpath` and a fixed timestamp make the builds reproducible: the same tag
-   always gives byte-identical binaries.
-3. **Package.** Archives, `checksums.txt`, an SBOM (the list of everything
-   inside) for each archive, and a changelog.
-4. **Image.** [`build/release.Dockerfile`](../build/release.Dockerfile) copies
-   the *same* binaries into a multi-arch image (amd64, arm64, armv7) on
-   `ghcr.io/guy-uy/unilb`. Tags: `0.1.0`, `0.1`, `latest`. Pre-releases
-   (`v0.2.0-rc.1`) don't move `latest`.
-5. **Sign.** Keyless [cosign](https://docs.sigstore.dev): GitHub certifies
-   "built by this repository's release workflow", and the signature is
-   recorded in a public log. No private key exists, so none can leak. GitHub
-   build-provenance attestations are added for the archives and the image.
-6. **Smoke test.** The published image is pulled back and its signature is
-   checked. Then [`scripts/smoke-test.sh`](../scripts/smoke-test.sh) starts it
-   with two backends and checks that it becomes healthy, that traffic is
-   spread, that the token is enforced, that a dead backend goes unnoticed, and
-   that it stops cleanly.
-
-CI runs the same smoke test on every push, against an image built from
-source. A broken Dockerfile is caught long before a release.
-
-Each job gets only the permissions it needs. Only the release job can write
-packages and request a signing identity.
-
-### Verifying a release yourself
+Releases are signed by the workflow that built them; how that works is in
+[releasing.md](releasing.md).
 
 ```sh
 cosign verify ghcr.io/guy-uy/unilb:0.1.0 \
@@ -201,14 +187,7 @@ cosign verify ghcr.io/guy-uy/unilb:0.1.0 \
 gh attestation verify unilb_0.1.0_linux_amd64.tar.gz --repo guy-uy/unilb
 ```
 
-### Try a release locally (nothing is published)
-
-```sh
-docker run --rm -v "$PWD:/src" -w /src -v /var/run/docker.sock:/var/run/docker.sock \
-  goreleaser/goreleaser:v2.20.6 release --snapshot --clean --skip=sign
-```
-
-### Rolling back
+## Rolling back
 
 Releases are immutable: rolling back means deploying the previous version
 (`docker run ...:0.1.0`, `kubectl set image`, or the previous archive). If a

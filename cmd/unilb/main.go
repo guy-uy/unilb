@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -62,6 +63,7 @@ func main() {
 	})
 	var httpsAddr string
 	flag.Var(httpsFlag{&httpsAddr}, "https", "serve HTTPS too, with certificates from UniLB's local CA (-https=:443 picks the port; default :8443)")
+	showToken := flag.Bool("show-token", false, "print the dashboard token (UniLB makes one if the dashboard is reachable from other machines and you set none)")
 	hashPw := flag.Bool("hash-password", false, "ask for a password and print the hash to put under users: in the config file")
 	initMode := flag.Bool("init", false, "write a starter config file (with the backends given, if any) and exit")
 	demoMode := flag.Bool("demo", false, "run three built-in demo backends and send them some traffic")
@@ -109,12 +111,13 @@ func main() {
 		o.Backends = backends
 	}
 
-	if *healthcheck && len(o.Backends) == 0 {
-		// The health check only needs the admin address. Docker runs it
-		// without the container's arguments, so the backends given on the
-		// command line ("docker run ... unilb http://a") aren't here: don't
-		// let their absence fail the check.
-		o.Backends = []config.Backend{{Name: "healthcheck", URL: "http://127.0.0.1"}}
+	o.ReadOnly = *healthcheck || *showToken
+	if o.ReadOnly && len(o.Backends) == 0 {
+		// These only need the admin settings. Docker runs them without the
+		// container's arguments, so the backends given on the command line
+		// ("docker run ... unilb http://a") aren't here: don't let their
+		// absence fail the command.
+		o.Backends = []config.Backend{{Name: "placeholder", URL: "http://127.0.0.1"}}
 		if os.Getenv(config.BackendsEnv) != "" {
 			o.Backends = nil // the real list is in the environment
 		}
@@ -126,6 +129,12 @@ func main() {
 	}
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *showToken {
+		if err := printToken(cfg); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	// tweak is what UniLB changes on top of the config, at start and on
 	// every reload.
@@ -170,6 +179,11 @@ func main() {
 	})
 	if err := lb.Start(ctx); err != nil {
 		log.Fatal(err)
+	}
+	if cfg.Admin.TokenMade {
+		// Where to find it, not the token itself: logs get copied around.
+		log.Printf("dashboard token: UniLB made one, kept in %s. To see it, run: unilb -show-token (in Docker: docker exec CONTAINER unilb -show-token)",
+			filepath.Join(cfg.DataDir, config.TokenFile))
 	}
 	proxyURL := displayURL(lb.ProxyAddr())
 	if cfg.Log.Format == "text" {
@@ -218,6 +232,7 @@ Usage:
   unilb [flags] BACKEND...        balance traffic across these backends
   unilb -route HOST=BACKEND ...    one address per app (HOST/PATH=... or /PATH=... too)
   unilb -allow lan ...            only devices on your network may connect
+  unilb -show-token               print the dashboard token
   unilb -hash-password            make a password hash for users: in the config
   unilb -https ...                HTTPS too, with certificates from UniLB's own CA
   unilb -demo                     try it with three built-in backends
@@ -240,6 +255,9 @@ func banner(cfg *config.Config, lb *app.App, demoMode bool) {
 	lock := ""
 	if cfg.Admin.Token != "" {
 		lock = "  (token required)"
+		if cfg.Admin.TokenMade {
+			lock = "  (token: unilb -show-token)"
+		}
 	}
 	ai := "off"
 	if cfg.Control.Mode != "off" {
@@ -391,6 +409,26 @@ func fullVersion() string {
 		return info.Main.Version
 	}
 	return version
+}
+
+// printToken prints the dashboard token alone, so scripts can use it.
+func printToken(cfg *config.Config) error {
+	token := cfg.Admin.Token
+	if token == "" {
+		var err error
+		if token, err = config.SavedToken(cfg.DataDir); err != nil {
+			return err
+		}
+	}
+	switch {
+	case token != "":
+		fmt.Println(token)
+	case config.IsLoopback(cfg.Admin.Listen):
+		fmt.Fprintln(os.Stderr, "No token: the dashboard only listens on this computer, so it doesn't need one.")
+	default:
+		return fmt.Errorf("no token in %s yet: start UniLB first (a service may use another folder: set %s to it)", cfg.DataDir, config.DataDirEnv)
+	}
+	return nil
 }
 
 // checkHealth asks the admin API's /healthz. The container image has no

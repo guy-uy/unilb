@@ -33,13 +33,19 @@ archives:
     format_overrides:
       - { goos: windows, formats: [zip] }
     files:
+      - LICENSE
       - README.md
       - config.yaml
       - docs/deployment.md
+      - docs/guide.md
       - deploy/systemd/unilb.service
 
+# The installers are part of the release, so "latest" always gets the one that
+# matches, and their checksums are signed with the rest.
 checksum:
   name_template: checksums.txt
+  extra_files:
+    - glob: scripts/install.*
 
 # A "software bill of materials" for each archive: the list of everything
 # inside, so users can check it against vulnerability databases.
@@ -73,6 +79,7 @@ dockers_v2:
     labels:
       org.opencontainers.image.title: UniLB
       org.opencontainers.image.description: Lightweight load balancer with a human-supervised AI advisor
+      org.opencontainers.image.licenses: MIT
       org.opencontainers.image.source: "{{ .GitURL }}"
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.revision: "{{ .FullCommit }}"
@@ -90,6 +97,23 @@ changelog:
 release:
   # v1.2.3-rc.1 is published as a pre-release and doesn't move "latest".
   prerelease: auto
+  extra_files:
+    - glob: scripts/install.*
+  header: |
+    **Install or upgrade**
+
+    ```sh
+    # Linux, macOS, Raspberry Pi
+    curl -fsSL https://github.com/guy-uy/unilb/releases/latest/download/install.sh | sh
+    ```
+
+    ```powershell
+    # Windows
+    irm https://github.com/guy-uy/unilb/releases/latest/download/install.ps1 | iex
+    ```
+
+    Docker: `docker pull ghcr.io/guy-uy/unilb:{{ .Version }}`. What's in this
+    version: [CHANGELOG.md](https://github.com/guy-uy/unilb/blob/v{{ .Version }}/CHANGELOG.md).
   footer: |
     ## Verify this release
 

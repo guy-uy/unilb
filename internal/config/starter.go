@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
+	"strconv"
 
 	"gopkg.in/yaml.v3"
 )
@@ -19,7 +21,7 @@ const starterTemplate = `# UniLB configuration. Start UniLB in this folder with:
 # While UniLB runs, saving this file applies it within seconds.
 
 # Where visitors connect. ":8080" = port 8080 on every network interface.
-listen: ":8080"
+listen: %s
 
 # How to share traffic: round_robin, weighted_round_robin or least_connections.
 algorithm: round_robin
@@ -41,12 +43,12 @@ algorithm: round_robin
 %s
 # UniLB asks each backend for this page every few seconds. 2xx or 3xx = up.
 health_check:
-  path: /
+  path: %s
   interval: 5s
 
 # The dashboard. 127.0.0.1 = only this computer can open it.
-# To open it from other devices, listen on ":9090" and set a token first:
-#   UNILB_ADMIN_TOKEN=<a long random value>
+# To open it from other devices, change it to ":9090". It then asks for a
+# token, which UniLB makes for you: see it with  unilb -show-token
 admin:
   listen: "127.0.0.1:9090"
 
@@ -56,7 +58,7 @@ control:
   advisor: rules  # rules (built in) | ollama (a local AI model, see docs/ai-advisor.md)
 
 log:
-  access: false   # true = one line per request
+  access: %t   # true = one line per request
 `
 
 // exampleBackends are used when `unilb -init` is given no backends.
@@ -73,13 +75,20 @@ const exampleRoutes = `# routes:
 #       - url: http://192.168.1.21:5000
 `
 
-// Starter returns a ready-to-edit config file for these backends, routes
-// and allow list.
+// Starter returns a ready-to-edit config file that does what these
+// command-line settings do.
 func Starter(o Overrides) []byte {
 	backends, routes, allow := o.Backends, o.Routes, o.Allow
 	if len(backends) == 0 && len(routes) == 0 {
 		backends = exampleBackends
 	}
+	// The same names as without a file. On copies: o belongs to the caller.
+	named := Config{Backends: slices.Clone(backends), Routes: slices.Clone(routes)}
+	for i := range named.Routes {
+		named.Routes[i].Backends = slices.Clone(named.Routes[i].Backends)
+	}
+	named.nameBackends()
+	backends, routes = named.Backends, named.Routes
 	// Marshal the list with the YAML library, so any name or URL comes out
 	// correctly quoted.
 	type entry struct {
@@ -90,7 +99,7 @@ func Starter(o Overrides) []byte {
 	entries := func(backends []Backend) []entry {
 		list := make([]entry, 0, len(backends))
 		for _, b := range backends {
-			list = append(list, entry{Name: cmp.Or(b.Name, hostOf(b.URL)), URL: b.URL, Weight: b.Weight})
+			list = append(list, entry{Name: b.Name, URL: b.URL, Weight: b.Weight})
 		}
 		return list
 	}
@@ -119,7 +128,8 @@ func Starter(o Overrides) []byte {
 	if o.HTTPS != "" {
 		httpsBlock = toYAML(map[string]any{"https": map[string]string{"listen": o.HTTPS}})
 	}
-	return fmt.Appendf(nil, starterTemplate, backendBlock, routeBlock, allowBlock, httpsBlock)
+	return fmt.Appendf(nil, starterTemplate, strconv.Quote(cmp.Or(o.Listen, ":8080")), backendBlock, routeBlock, allowBlock, httpsBlock,
+		strconv.Quote(cmp.Or(o.HealthPath, "/")), o.AccessLog)
 }
 
 // yamlFlow writes a list on one line: [lan, 10.0.0.0/8].

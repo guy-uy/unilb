@@ -148,12 +148,12 @@ control:
 
 admin:
   # Control panel API. 127.0.0.1 = only reachable from this machine.
-  # Changes made through it (like weights) last until the LB restarts.
+  # Changes made through it (like weights) are saved in data_dir.
   listen: "127.0.0.1:9090"
-  # To reach it from other machines, listen on ":9090" AND set a token in the
-  # environment (never in this file): UNILB_ADMIN_TOKEN=<openssl rand -hex 24>.
-  # Without a token the load balancer refuses to start, unless you add
-  # "insecure: true" for a network you fully trust.
+  # To reach it from other machines, listen on ":9090". UniLB then makes a
+  # token and asks for it: see it with  unilb -show-token. To choose your own,
+  # set UNILB_ADMIN_TOKEN in the environment (never in this file).
+  # "insecure: true" turns the token off, for a network you fully trust.
   # Without a token, the dashboard only answers to names no website can take
   # over: IP addresses, localhost, this machine's name and home-network names
   # (*.local, *.lan, *.home, *.home.arpa, *.internal). Add any other name here:

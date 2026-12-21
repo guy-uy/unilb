@@ -3,8 +3,7 @@
 # Builds the load balancer image from source:
 #
 #   docker build -t unilb .
-#   docker run --rm -p 8080:8080 -e UNILB_BACKENDS=http://host.docker.internal:9001 \
-#     -e UNILB_ADMIN_TOKEN=$(openssl rand -hex 24) unilb
+#   docker run --rm -p 8080:8080 -p 127.0.0.1:9090:9090 unilb -demo
 #
 # Releases don't use this file: GoReleaser builds the binaries once and
 # build/release.Dockerfile only copies them in (see docs/deployment.md).
@@ -46,9 +45,10 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 COPY --from=build /out/unilb /usr/local/bin/unilb
 COPY deploy/config.docker.yaml /etc/unilb/config.yaml
 ENV UNILB_CONFIG=/etc/unilb/config.yaml
-# Created owned by the nonroot user: the local HTTPS certificate authority
-# and the AI feedback dataset are written here. Mount a volume on it to keep
-# them when the container is replaced (or devices must trust a new CA).
+# Created owned by the nonroot user: the local HTTPS certificate authority,
+# the dashboard token, your dashboard changes and the AI feedback dataset are
+# written here. Mount a volume on it to keep them when the container is
+# replaced (or devices must trust a new CA).
 ENV UNILB_DATA_DIR=/var/lib/unilb
 WORKDIR /var/lib/unilb
 EXPOSE 8080 8443 9090

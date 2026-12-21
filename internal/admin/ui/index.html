@@ -116,7 +116,7 @@
   <dialog id="login" aria-labelledby="login-title">
     <form id="login-form">
       <h2 id="login-title">Admin token</h2>
-      <p class="hint">This load balancer is protected. Paste the token from its <code>UNILB_ADMIN_TOKEN</code> setting.</p>
+      <p class="hint">Paste the dashboard token. To see it, run <code>unilb -show-token</code> on the machine UniLB runs on (in Docker: <code>docker exec CONTAINER unilb -show-token</code>).</p>
       <input id="token" type="password" autocomplete="current-password" aria-label="Admin token" required minlength="16">
       <p class="error-text" id="login-error" hidden>That token was refused.</p>
       <button class="btn primary" type="submit">Unlock</button>

@@ -15,15 +15,18 @@ a security advisory credits you, unless you prefer otherwise.
 ## Supported versions
 
 Only the latest release gets security fixes. Releases are signed: see
-[verifying a release](docs/deployment.md#verifying-a-release-yourself).
+[verifying a release](docs/deployment.md#verifying-a-release).
 
 ## Secure defaults
 
 - The admin API and dashboard listen on `127.0.0.1` (this machine only).
-- An admin port reachable from other machines **requires** a token
-  (`UNILB_ADMIN_TOKEN`), or the load balancer refuses to start.
+- An admin port reachable from other machines **always** has a token: yours
+  (`UNILB_ADMIN_TOKEN`), or a random 192-bit one UniLB makes, kept in a file
+  only it can read. The token itself is never written to the logs.
 - Changes from other websites are refused (CSRF protection), and the
   dashboard is served with a strict Content-Security-Policy.
+- The Linux service runs as its own user with a read-only view of the system;
+  its only privilege is listening on ports below 1024.
 - The container image has no shell, runs as an unprivileged user, and works
   with a read-only filesystem.
 - The AI advisor can never raise a backend above the weight a human set, and

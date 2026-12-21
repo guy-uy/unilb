@@ -1,0 +1,36 @@
+# UniLB in front of your own containers. Copy this next to your apps' compose
+# file (or paste the unilb service into it), change the routes, then:
+#
+#   docker compose -f compose.apps.yaml up -d
+#   docker compose -f compose.apps.yaml exec unilb unilb -show-token
+#
+# Open http://whoami.localhost for the example app, and http://localhost:9090
+# for the dashboard, with that token.
+
+services:
+  unilb:
+    image: ghcr.io/guy-uy/unilb:latest
+    # What you'd type after "unilb". Containers in this file are reached by
+    # their service name and the port they listen on INSIDE the container, so
+    # your apps don't need a "ports:" section anymore.
+    command:
+      - -route=whoami.localhost=whoami:80
+      # - -route=photos.home.lan=immich-server:2283
+      # - -route=nas.home.lan=192.168.1.21:5000        # another machine works too
+    ports:
+      - "80:8080"
+      - "127.0.0.1:9090:9090" # the dashboard: only this computer
+    volumes:
+      - unilb-data:/var/lib/unilb
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 20s
+
+  # An example app: it answers with the request it got. Replace it with yours.
+  whoami:
+    image: traefik/whoami
+
+volumes:
+  unilb-data:

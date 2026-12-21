@@ -4,7 +4,7 @@
 #
 # Builds binaries for 7 platforms, a multi-arch image on ghcr.io, SBOMs,
 # signs everything keylessly, attests the build provenance, then pulls the
-# published image back and smoke-tests it. See docs/deployment.md.
+# published image back and smoke-tests it. See docs/releasing.md.
 name: Release
 
 on:
@@ -105,10 +105,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read # a new package is private until its owner makes it public
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Signature is valid and comes from this workflow
         env:

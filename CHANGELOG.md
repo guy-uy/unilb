@@ -6,6 +6,8 @@ All notable changes to UniLB are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-21
+
 The first release. Everything below is new.
 
 ### Load balancing
@@ -70,9 +72,9 @@ The first release. Everything below is new.
 ### Live config reload
 - Saving `config.yaml` applies it within a few seconds; so do SIGHUP,
   `systemctl reload` and `POST /reload`. A new configuration is built and
-  started on the same ports (a shared accept loop hands connections to
-  whichever server is current), so no connection is refused; the old one
-  finishes its requests, and open WebSockets keep going. Unchanged
+  put behind the same ports in one step, so no request is refused or
+  dropped: those in progress finish on the old one, open WebSockets keep
+  going, and new rules also hold on connections that are already open. Unchanged
   backends keep their health, stats and AI scale. A config with a mistake
   is refused and the running one stays, unchanged. The AI's cooldowns,
   snoozed suggestions and history carry over.
@@ -97,14 +99,20 @@ The first release. Everything below is new.
 - `unilb -demo`: built-in backends and traffic.
 - `unilb -init`: writes a short, commented starter config.
 - `-listen`, `-health` and `-access-log` flags; a startup banner.
+- Installers for Linux and macOS (`install.sh`) and Windows (`install.ps1`)
+  that verify checksums; `install.sh --service` sets up a systemd service
+  with its config in one command, upgrades it and removes it.
+- A dashboard reachable from other machines gets a random token by itself;
+  `unilb -show-token` prints it. `docker run` needs no settings.
+- `deploy/compose.apps.yaml`: UniLB in front of your own Compose services.
 
 ### Documentation
 - `docs/guide.md`: UniLB explained from zero, every feature in plain
   words, with a troubleshooting table and self-check questions.
+- `docs/usage.md` (recipes), `docs/reference.md`, `docs/releasing.md`.
 
 ### Security
-- Admin API on localhost by default; it refuses to start exposed without a
-  token. Constant-time token checks, CSRF protection, a strict CSP, and
+- Admin API on localhost by default, never exposed without a token. Constant-time token checks, CSRF protection, a strict CSP, and
   protection from DNS rebinding.
 - The proxy limits how long a backend may take to start answering and how
   long a client may stall. Uploads must keep a minimum speed, and their size
@@ -121,4 +129,5 @@ The first release. Everything below is new.
 - Docker Compose (with the local AI), systemd and Kubernetes setups.
 - Signed releases with build provenance and SBOMs; actions pinned by commit.
 
-[Unreleased]: https://github.com/guy-uy/unilb/commits/main
+[Unreleased]: https://github.com/guy-uy/unilb/compare/v0.1.0...main
+[0.1.0]: https://github.com/guy-uy/unilb/releases/tag/v0.1.0

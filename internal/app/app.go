@@ -10,9 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
-	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,10 +38,12 @@ type App struct {
 	checker *health.Checker
 	advisor control.Advisor
 	model   *control.Ollama // nil when the advisor is the rules
-	proxy   *http.Server
-	handler *proxy.Handler // the routing and forwarding behind proxy (and https)
-	https   *http.Server   // nil when HTTPS is off
-	admin   *http.Server
+	handler *proxy.Handler  // routing and forwarding
+
+	// What answers on each port; httpsSide is nil when HTTPS is off.
+	proxySide, adminSide, httpsSide *side
+	// The ports themselves, which a reload hands to the next App.
+	proxyPort, adminPort, httpsPort *port
 
 	// CA is UniLB's local certificate authority, when HTTPS uses it.
 	CA *certs.Authority
@@ -59,15 +60,11 @@ type App struct {
 	saved     state.State
 	stateMu   sync.Mutex
 
-	proxyLn, adminLn, httpsLn net.Listener
-	ports                     map[string]*sharedListener // "proxy", "admin", "https"
-	views                     []*view                    // this App's side of each port
-	owned                     map[*sharedListener]bool   // ports to close at Shutdown
-	reloader                  atomic.Pointer[func() error]
-	started                   time.Time
-	cancel                    context.CancelFunc
-	errs                      chan error     // a server that stopped unexpectedly
-	wg                        sync.WaitGroup // background goroutines
+	reloader atomic.Pointer[func() error]
+	started  time.Time
+	cancel   context.CancelFunc
+	errs     chan error     // a server that stopped unexpectedly
+	wg       sync.WaitGroup // background goroutines
 }
 
 // New builds everything but starts nothing.
@@ -76,8 +73,7 @@ func New(cfg *config.Config, version string) (*App, error) { return build(cfg, v
 // build makes an App. On a reload, prev is the running one: backends that
 // didn't change are taken over, with their health, stats and AI scale.
 func build(cfg *config.Config, version string, prev *App) (*App, error) {
-	a := &App{cfg: cfg, version: version, errs: make(chan error, 3), started: time.Now(), fileWeight: map[string]int{},
-		ports: map[string]*sharedListener{}, owned: map[*sharedListener]bool{}}
+	a := &App{cfg: cfg, version: version, errs: make(chan error, 3), started: time.Now(), fileWeight: map[string]int{}}
 	if prev != nil {
 		a.errs, a.started = prev.errs, prev.started // one error channel and uptime across reloads
 		a.reloader.Store(prev.reloader.Load())
@@ -139,17 +135,12 @@ func build(cfg *config.Config, version string, prev *App) (*App, error) {
 		AccessLog:       cfg.Log.Access,
 		OnFailure:       a.checker.ReportFailure, // passive health checks
 	})
-	a.proxy = &http.Server{
-		Handler: a.handler,
-		// Protects against clients that send headers very slowly to tie up
-		// the server (the "Slowloris" attack).
-		ReadHeaderTimeout: 10 * time.Second,
-		// Close connections a client keeps open but idle.
-		IdleTimeout: 2 * time.Minute,
+	if prev != nil {
+		a.handler.CarryCounts(prev.handler)
 	}
-
+	a.proxySide = &side{handler: a.handler}
 	if cfg.HTTPS.Enabled() {
-		if err := a.setupHTTPS(a.proxy.Handler); err != nil {
+		if err := a.setupHTTPS(a.handler); err != nil {
 			return nil, err
 		}
 	}
@@ -171,14 +162,11 @@ func build(cfg *config.Config, version string, prev *App) (*App, error) {
 	})
 	a.restoreState(prev == nil)
 
-	a.admin = &http.Server{
-		Handler: admin.NewHandler(a.Backends, a.Control, admin.Options{
+	a.adminSide = &side{
+		handler: admin.NewHandler(a.Backends, a.Control, admin.Options{
 			Version: version, Token: cfg.Admin.Token, AllowedHosts: cfg.Admin.AllowedHosts, Routes: a.Routes,
 			Metrics: a.writeMetrics, OnChange: a.saveState, Reload: a.reload,
 		}),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
 	}
 	return a, nil
 }
@@ -188,48 +176,40 @@ func build(cfg *config.Config, version string, prev *App) (*App, error) {
 func (a *App) Start(ctx context.Context) error { return a.start(ctx, nil) }
 
 // start is Start; on a reload, prev's ports are taken over when their
-// address didn't change, so they never close.
+// address didn't change, so they never close. If a port can't be opened,
+// nothing has changed: prev still answers.
 func (a *App) start(ctx context.Context, prev *App) error {
-	var opened, taken []*sharedListener
-	undo := func() {
-		for _, s := range opened {
-			s.Close()
+	var opened []*port
+	open := func(what, addr string, running *port) (*port, error) {
+		if running != nil && running.addr == addr {
+			return running, nil
 		}
-		for _, s := range taken { // give them back
-			prev.owned[s] = true
-		}
-	}
-	open := func(kind, addr, what string) (net.Listener, error) {
-		if prev != nil {
-			if s := prev.ports[kind]; s != nil && s.addr == addr {
-				delete(prev.owned, s)
-				taken = append(taken, s)
-				a.ports[kind], a.owned[s] = s, true
-				v := s.view()
-				a.views = append(a.views, v)
-				return v, nil
-			}
-		}
-		s, err := listenShared(addr)
+		p, err := openPort(what, addr)
 		if err != nil {
-			undo()
-			return nil, fmt.Errorf("%s port: %w", what, err)
+			for _, p := range opened {
+				p.ln.Close()
+			}
+			return nil, err
 		}
-		opened = append(opened, s)
-		a.ports[kind], a.owned[s] = s, true
-		v := s.view()
-		a.views = append(a.views, v)
-		return v, nil
+		opened = append(opened, p)
+		return p, nil
+	}
+	var was App // no ports yet
+	if prev != nil {
+		was.proxyPort, was.adminPort, was.httpsPort = prev.proxyPort, prev.adminPort, prev.httpsPort
 	}
 	var err error
-	if a.proxyLn, err = open("proxy", a.cfg.Listen, "load balancer"); err != nil {
+	if a.proxyPort, err = open("load balancer", a.cfg.Listen, was.proxyPort); err != nil {
 		return err
 	}
-	if a.adminLn, err = open("admin", a.cfg.Admin.Listen, "admin"); err != nil {
+	if a.adminPort, err = open("admin", a.cfg.Admin.Listen, was.adminPort); err != nil {
 		return err
 	}
-	if a.https != nil {
-		if a.httpsLn, err = open("https", a.cfg.HTTPS.Listen, "https"); err != nil {
+	if a.adminPort != was.adminPort { // its requests are all small and quick
+		a.adminPort.srv.ReadTimeout, a.adminPort.srv.WriteTimeout = 30*time.Second, 30*time.Second
+	}
+	if a.httpsSide != nil {
+		if a.httpsPort, err = open("https", a.cfg.HTTPS.Listen, was.httpsPort); err != nil {
 			return err
 		}
 	}
@@ -249,16 +229,12 @@ func (a *App) start(ctx context.Context, prev *App) error {
 
 	a.goRun(func() { a.checker.Run(ctx) })
 	a.goRun(func() { a.Control.Run(ctx) })
-	a.serve("load balancer", a.proxy, a.proxyLn)
-	a.serve("admin API", a.admin, a.adminLn)
-	if a.https != nil {
-		a.goRun(func() {
-			// ServeTLS (not Serve) also turns on HTTP/2.
-			if err := a.https.ServeTLS(a.httpsLn, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				a.errs <- fmt.Errorf("https stopped: %w", err)
-			}
-		})
+	// Every port is open: from here on, this App answers.
+	if a.httpsSide != nil { // first: the plain port may redirect to it
+		a.httpsPort.serve(a.httpsSide, a.errs)
 	}
+	a.proxyPort.serve(a.proxySide, a.errs)
+	a.adminPort.serve(a.adminSide, a.errs)
 
 	if prev != nil {
 		return nil // a reload: the Runner says what changed
@@ -268,9 +244,9 @@ func (a *App) start(ctx context.Context, prev *App) error {
 		plural = ""
 	}
 	log.Printf("unilb %s: load balancer on %s with %d backend%s (%s), admin on %s",
-		a.version, a.proxyLn.Addr(), len(a.Backends), plural, a.cfg.Algorithm, a.adminLn.Addr())
-	if a.https != nil {
-		log.Printf("https on %s", a.httpsLn.Addr())
+		a.version, a.ProxyAddr(), len(a.Backends), plural, a.cfg.Algorithm, a.AdminAddr())
+	if a.httpsPort != nil {
+		log.Printf("https on %s", a.HTTPSAddr())
 	}
 	log.Printf("control plane: mode=%s advisor=%s every %s", a.cfg.Control.Mode, a.advisor.Name(), a.cfg.Control.Interval)
 	if !config.IsLoopback(a.cfg.Admin.Listen) && a.cfg.Admin.Token == "" {
@@ -292,38 +268,57 @@ func (a *App) goRun(f func()) {
 	go func() { defer a.wg.Done(); f() }()
 }
 
-func (a *App) serve(name string, srv *http.Server, ln net.Listener) {
-	a.goRun(func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			a.errs <- fmt.Errorf("%s stopped: %w", name, err)
-		}
-	})
-}
-
 // Errors reports a server that stopped on its own (it should never happen).
 func (a *App) Errors() <-chan error { return a.errs }
 
 // ProxyAddr and AdminAddr are the real addresses (useful with port ":0",
 // which lets the OS pick a free port, as the tests do).
-func (a *App) ProxyAddr() string { return a.proxyLn.Addr().String() }
-func (a *App) AdminAddr() string { return a.adminLn.Addr().String() }
+func (a *App) ProxyAddr() string { return a.proxyPort.ln.Addr().String() }
+func (a *App) AdminAddr() string { return a.adminPort.ln.Addr().String() }
 
 // Shutdown stops accepting new connections, lets requests in flight finish
 // (until ctx expires), then stops the background jobs.
 func (a *App) Shutdown(ctx context.Context) error {
-	err := errors.Join(a.proxy.Shutdown(ctx), a.shutdownHTTPS(ctx), a.admin.Shutdown(ctx))
+	var err error
+	for _, p := range a.ports() {
+		err = errors.Join(err, p.shutdown(ctx))
+	}
+	return errors.Join(err, a.stopJobs(ctx))
+}
+
+// ports lists the App's ports, in the order they close: the dashboard last.
+func (a *App) ports() []*port {
+	list := []*port{a.proxyPort}
+	if a.httpsPort != nil {
+		list = append(list, a.httpsPort)
+	}
+	return append(list, a.adminPort)
+}
+
+// stopJobs stops the health checks and the control plane.
+func (a *App) stopJobs(ctx context.Context) error {
 	a.cancel()
 	done := make(chan struct{})
 	go func() { a.wg.Wait(); close(done) }()
 	select {
 	case <-done:
+		return nil
 	case <-ctx.Done():
-		err = errors.Join(err, ctx.Err())
+		return ctx.Err()
 	}
-	for s := range a.owned { // ports handed to a newer App aren't in owned
-		s.Close()
+}
+
+// retire stops an App whose place next has taken: its background jobs, and
+// the ports next doesn't use. On the ports next kept, requests that began
+// here still finish here.
+func (a *App) retire(ctx context.Context, next *App) {
+	kept := next.ports()
+	for _, p := range a.ports() {
+		if !slices.Contains(kept, p) {
+			_ = p.shutdown(ctx)
+		}
 	}
-	return err
+	_ = a.stopJobs(ctx)
 }
 
 // change applies f to b now, or, if b is shared with the running App,

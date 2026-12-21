@@ -17,9 +17,10 @@ import (
 //
 //  1. read and check the new config (a mistake keeps the old one running);
 //  2. build a new App from it, taking over the backends that didn't change;
-//  3. start it on the same ports: new connections go to it;
-//  4. retire the old App in the background: it finishes the requests it
-//     has (up to 30 s), then stops. Open WebSockets keep going.
+//  3. put it behind the same ports: from then on it answers every new
+//     request, also on connections that are already open;
+//  4. retire the old App in the background. Requests it has begun finish
+//     on it, and open WebSockets keep going.
 type Runner struct {
 	ctx  context.Context
 	load func() (*config.Config, error)
@@ -69,22 +70,17 @@ func (r *Runner) Reload() error {
 		return fmt.Errorf("config not reloaded, the running one stays: %w", err)
 	}
 	r.cur = next
-	// From now on every new connection goes to next. (old.Shutdown, below,
-	// runs in the background: until then old could still take some.)
-	for _, v := range old.views {
-		v.retire()
-	}
 	next.commit() // weights and locks of the backends it took over
 	next.Control.Inherit(old.Control)
 	// The old health checks and AI loop stop now: the new App runs its own,
-	// and two AI loops must not adjust the same backends. Its servers drain.
+	// and two AI loops must not adjust the same backends.
 	old.cancel()
 	r.retired.Add(1)
 	go func() {
 		defer r.retired.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_ = old.Shutdown(ctx) // its ports belong to next now: they stay open
+		old.retire(ctx, next)
 	}()
 	kept := 0
 	for _, b := range next.Backends {

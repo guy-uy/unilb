@@ -122,11 +122,16 @@ type Admin struct {
 	// Token protects the admin API: requests must send
 	// "Authorization: Bearer <token>". Don't write it in this file: set the
 	// UNILB_ADMIN_TOKEN environment variable instead (secrets don't belong in
-	// files that get committed or copied around).
+	// files that get committed or copied around). If the admin port is
+	// reachable from other machines and no token is set, UniLB makes one and
+	// keeps it in data_dir (see it with: unilb -show-token).
 	Token string `yaml:"token"`
 
+	// TokenMade is true when Token is the one UniLB made.
+	TokenMade bool `yaml:"-"`
+
 	// Insecure allows an admin API reachable from other machines WITHOUT a
-	// token. Only for trusted, isolated networks; the default refuses.
+	// token. Only for trusted, isolated networks.
 	Insecure bool `yaml:"insecure"`
 
 	// AllowedHosts are extra names the dashboard may be opened by when it has
@@ -316,6 +321,9 @@ type Overrides struct {
 	Listen     string
 	HealthPath string
 	AccessLog  bool
+	// ReadOnly skips making an admin token: for commands that only look at
+	// the settings, like -healthcheck.
+	ReadOnly bool
 }
 
 // Load reads the file at path, fills in defaults, and checks the result.
@@ -377,8 +385,22 @@ func LoadWith(path string, o Overrides) (*Config, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
+	// Secure by default: an admin API other machines can reach always has a
+	// token, even if nobody set one.
+	if cfg.needsToken() && !o.ReadOnly {
+		token, err := ensureToken(cfg.DataDir)
+		if err != nil {
+			return nil, fmt.Errorf("admin.listen %q is reachable from other machines, so it needs a token, "+
+				"and one couldn't be saved in %s (%w): make that folder writable or set %s",
+				cfg.Admin.Listen, cfg.DataDir, err, TokenEnv)
+		}
+		cfg.Admin.Token, cfg.Admin.TokenMade = token, true
+	}
 	return &cfg, nil
 }
+
+// minToken is the shortest admin token accepted.
+const minToken = 16
 
 // ParseBackends reads the UNILB_BACKENDS format: "name=url" or just "url",
 // separated by commas. "http://" is assumed when the scheme is left out, so
@@ -503,12 +525,7 @@ func (c *Config) applyDefaults() {
 	if hc.HealthyThreshold == 0 {
 		hc.HealthyThreshold = 2
 	}
-	for _, b := range c.allBackends() {
-		if b.Name == "" {
-			// "10.0.0.5:3000" reads better on the dashboard than the full URL.
-			b.Name = hostOf(b.URL)
-		}
-	}
+	c.nameBackends()
 	for i := range c.Routes {
 		r := &c.Routes[i]
 		for j, h := range r.Host {
@@ -537,6 +554,37 @@ func (c *Config) applyDefaults() {
 }
 
 // validate catches mistakes early, at startup, instead of at the first request.
+// nameBackends names the backends that have no name after their host:port,
+// which reads better on the dashboard than the full URL. Two routes may use
+// the same server (its /api and its home page, say): the second one is then
+// called "10.0.0.5:3000-2". The same URL twice in one group is a mistake:
+// it keeps its name, and validate reports it.
+func (c *Config) nameBackends() {
+	taken := map[string]bool{}
+	for _, b := range c.allBackends() {
+		taken[b.Name] = true
+	}
+	groups := [][]Backend{c.Backends}
+	for _, r := range c.Routes {
+		groups = append(groups, r.Backends)
+	}
+	for _, group := range groups {
+		urls := map[string]bool{}
+		for i := range group {
+			b := &group[i]
+			if b.Name == "" {
+				base := hostOf(b.URL)
+				b.Name = base
+				for n := 2; taken[b.Name] && !urls[b.URL]; n++ {
+					b.Name = fmt.Sprintf("%s-%d", base, n)
+				}
+				taken[b.Name] = true
+			}
+			urls[b.URL] = true
+		}
+	}
+}
+
 func (c *Config) validate() error {
 	if len(c.Backends) == 0 && len(c.Routes) == 0 {
 		return fmt.Errorf("at least one backend is required: list them under backends: or set %s", BackendsEnv)
@@ -621,13 +669,8 @@ func (c *Config) validate() error {
 	if c.Listen == c.Admin.Listen && !strings.HasSuffix(c.Listen, ":0") { // ":0" = any free port
 		return errors.New("listen and admin.listen must be different addresses")
 	}
-	if c.Admin.Token != "" && len(c.Admin.Token) < 16 {
-		return fmt.Errorf("the admin token must be at least 16 characters (set %s to a long random value)", TokenEnv)
-	}
-	// Secure by default: an admin API other machines can reach must have a token.
-	if !IsLoopback(c.Admin.Listen) && c.Admin.Token == "" && !c.Admin.Insecure {
-		return fmt.Errorf("admin.listen %q is reachable from other machines: set %s, "+
-			"or admin.insecure: true if this network is fully trusted", c.Admin.Listen, TokenEnv)
+	if c.Admin.Token != "" && len(c.Admin.Token) < minToken {
+		return fmt.Errorf("the admin token must be at least %d characters (set %s to a long random value)", minToken, TokenEnv)
 	}
 	switch c.Log.Format {
 	case "text", "json":
@@ -661,6 +704,14 @@ func (c *Config) validateRoutes() error {
 		}
 		if r.Path != "" && (!strings.HasPrefix(r.Path, "/") || strings.ContainsAny(r.Path, "?#") || slices.Contains(strings.Split(r.Path, "/"), "..")) {
 			return fmt.Errorf("%s: path must look like /api, got %q", where, r.Path)
+		}
+		// Requests are compared after decoding and with "//" merged, so these
+		// would never match, and the route's password would protect nothing.
+		if strings.Contains(r.Path, "//") {
+			return fmt.Errorf("%s: path %q has a double slash: write it with single ones", where, r.Path)
+		}
+		if strings.Contains(r.Path, "%") {
+			return fmt.Errorf("%s: path %q: write the plain character instead of a %%-code (a space for %%20)", where, r.Path)
 		}
 		if !strings.HasPrefix(r.HealthPath, "/") {
 			return fmt.Errorf("%s: health_path must start with /", where)

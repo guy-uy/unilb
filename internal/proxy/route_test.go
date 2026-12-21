@@ -165,3 +165,18 @@ func TestRouteAccess(t *testing.T) {
 		t.Errorf("the app got %d requests, Authorization %q: want 1 without the password", len(sawAuth), sawAuth)
 	}
 }
+
+// A config reload builds a new Handler: the counters of the routes that
+// stay go on from where they were.
+func TestCarryCounts(t *testing.T) {
+	old := NewRouter([]Route{{Name: "a"}, {Name: "gone"}}, Options{})
+	old.answers[old.routes[0]][1].Add(7)
+	old.unrouted.Add(3)
+
+	next := NewRouter([]Route{{Name: "new"}, {Name: "a"}}, Options{})
+	next.CarryCounts(old)
+	got := next.Answers()
+	if got[0].ByClass[1] != 0 || got[1].ByClass[1] != 7 || next.Unrouted() != 3 {
+		t.Errorf("answers = %+v, unrouted = %d, want 7 on route a and 3", got, next.Unrouted())
+	}
+}

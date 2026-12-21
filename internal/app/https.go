@@ -2,8 +2,6 @@ package app
 
 import (
 	"bytes"
-	"context"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -13,7 +11,7 @@ import (
 	"github.com/guy-uy/unilb/internal/config"
 )
 
-// setupHTTPS adds the HTTPS server next to the plain one. Both serve the
+// setupHTTPS adds HTTPS next to the plain one. Both serve the
 // same apps; the plain one sends visitors on to HTTPS (unless redirect is
 // off) and hands out the local CA's certificate.
 func (a *App) setupHTTPS(apps http.Handler) error {
@@ -38,21 +36,15 @@ func (a *App) setupHTTPS(apps http.Handler) error {
 		mgr = certs.NewLocal(ca, names, anyName)
 	}
 
-	a.https = &http.Server{
-		Handler:           apps,
-		TLSConfig:         mgr.TLSConfig(),
-		ReadHeaderTimeout: a.proxy.ReadHeaderTimeout, // also limits the TLS handshake
-		IdleTimeout:       a.proxy.IdleTimeout,
-		ErrorLog:          log.New(quietHandshakes{}, "", 0),
-	}
+	a.httpsSide = &side{handler: apps, tls: mgr.TLSConfig()}
 	plain := apps
 	if h.Redirects() {
-		plain = redirectToHTTPS(a.httpsPort)
+		plain = redirectToHTTPS(a.httpsPortNumber)
 	}
 	if a.CA != nil {
 		plain = a.CA.Trust(plain)
 	}
-	a.proxy.Handler = plain
+	a.proxySide.handler = plain
 	return nil
 }
 
@@ -94,11 +86,11 @@ func redirectToHTTPS(port func() string) http.Handler {
 	})
 }
 
-// httpsPort is the port HTTPS really listens on (known after Start).
-func (a *App) httpsPort() string {
+// httpsPortNumber is the port HTTPS really listens on (known after Start).
+func (a *App) httpsPortNumber() string {
 	addr := a.cfg.HTTPS.Listen
-	if a.httpsLn != nil {
-		addr = a.httpsLn.Addr().String()
+	if a.httpsPort != nil {
+		addr = a.HTTPSAddr()
 	}
 	_, port, _ := net.SplitHostPort(addr)
 	return port
@@ -106,10 +98,10 @@ func (a *App) httpsPort() string {
 
 // HTTPSAddr is where HTTPS listens, or "" when it's off.
 func (a *App) HTTPSAddr() string {
-	if a.httpsLn == nil {
+	if a.httpsPort == nil {
 		return ""
 	}
-	return a.httpsLn.Addr().String()
+	return a.httpsPort.ln.Addr().String()
 }
 
 // quietHandshakes drops "TLS handshake error" lines: every device that
@@ -143,15 +135,4 @@ func warnPlainPasswords(cfg *config.Config) {
 		log.Printf("WARNING: %s ask for a password over plain HTTP, which others on the network can read. Turn on HTTPS: -https, or https.listen in the config",
 			strings.Join(apps, ", "))
 	}
-}
-
-// shutdownHTTPS stops the HTTPS server, if there is one.
-func (a *App) shutdownHTTPS(ctx context.Context) error {
-	if a.https == nil {
-		return nil
-	}
-	if err := a.https.Shutdown(ctx); err != nil {
-		return fmt.Errorf("https: %w", err)
-	}
-	return nil
 }

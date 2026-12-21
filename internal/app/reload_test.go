@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -20,15 +21,14 @@ type reloadRig struct {
 	path   string
 	data   string
 	runner *Runner
-	// A new connection per request: a kept-alive one stays with the server
-	// it was opened to (the old config, briefly, after a reload).
-	http *http.Client
+	http   *http.Client
+	listen string // the proxy's address; "" = any free port
 }
 
 func newReloadRig(t *testing.T, body string) *reloadRig {
 	t.Helper()
 	r := &reloadRig{t: t, path: filepath.Join(t.TempDir(), "config.yaml"), data: t.TempDir(),
-		http: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second}}
+		http: &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second}}
 	r.write(body)
 	cfg, err := config.Load(r.path)
 	if err != nil {
@@ -53,7 +53,7 @@ func newReloadRig(t *testing.T, body string) *reloadRig {
 // write saves a config: the common part plus body.
 func (r *reloadRig) write(body string) {
 	r.t.Helper()
-	y := fmt.Sprintf("listen: \"127.0.0.1:0\"\ndata_dir: %q\nadmin: {listen: \"127.0.0.1:0\"}\ncontrol: {mode: \"off\"}\n%s", r.data, body)
+	y := fmt.Sprintf("listen: %q\ndata_dir: %q\nadmin: {listen: \"127.0.0.1:0\"}\ncontrol: {mode: \"off\"}\n%s", cmp.Or(r.listen, "127.0.0.1:0"), r.data, body)
 	if err := os.WriteFile(r.path, []byte(y), 0o644); err != nil {
 		r.t.Fatal(err)
 	}
