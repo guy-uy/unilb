@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +67,6 @@ func TestValidation(t *testing.T) {
 		"duplicate names":     minimal + "  - name: a\n    url: http://localhost:9002\n",
 		"bad listen":          minimal + "listen: \"8080\"\n",
 		"same ports":          minimal + "listen: \"127.0.0.1:9090\"\n",
-		"open admin no token": minimal + "admin:\n  listen: \":9090\"\n",
 		"short token":         minimal + "admin:\n  token: \"short\"\n",
 		"bad log format":      minimal + "log:\n  format: xml\n",
 	}
@@ -93,6 +93,102 @@ func TestAdminExposure(t *testing.T) {
 	t.Setenv(TokenEnv, "")
 	if _, err := Load(write(t, open+"  insecure: true\n")); err != nil {
 		t.Errorf("explicit insecure opt-out should be allowed: %v", err)
+	}
+}
+
+// An exposed admin port without a token gets one made by UniLB: the same
+// one on every start, in a file only the owner can read.
+func TestMadeToken(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	t.Setenv(TokenEnv, "")
+	t.Setenv(DataDirEnv, dir)
+	open := write(t, minimal+"admin:\n  listen: \":9090\"\n")
+
+	cfg, err := LoadWith(open, Overrides{ReadOnly: true})
+	if err != nil || cfg.Admin.Token != "" {
+		t.Fatalf("read-only load: token %q, err %v", cfg.Admin.Token, err)
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Error("a read-only load must not write anything")
+	}
+
+	first, err := Load(open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Admin.Token) != 48 || !first.Admin.TokenMade {
+		t.Errorf("token = %q, made = %v", first.Admin.Token, first.Admin.TokenMade)
+	}
+	second, err := Load(open)
+	if err != nil || second.Admin.Token != first.Admin.Token {
+		t.Errorf("the token changed between starts: %v", err)
+	}
+	path := filepath.Join(dir, TokenFile)
+	if st, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
+		t.Errorf("token file: %v, err %v, want mode 0600", st, err)
+	}
+
+	// Yours wins, and only this machine needs none.
+	t.Setenv(TokenEnv, "a-long-enough-random-token")
+	if cfg, err := Load(open); err != nil || cfg.Admin.TokenMade || cfg.Admin.Token != "a-long-enough-random-token" {
+		t.Errorf("the token from the environment must win: %+v, %v", cfg.Admin, err)
+	}
+	t.Setenv(TokenEnv, "")
+	if cfg, err := Load(write(t, minimal)); err != nil || cfg.Admin.Token != "" {
+		t.Errorf("a loopback dashboard needs no token: %+v, %v", cfg.Admin, err)
+	}
+
+	// A damaged file must not become an empty or weak token.
+	if err := os.WriteFile(path, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(open); err == nil || !strings.Contains(err.Error(), "damaged") {
+		t.Errorf("damaged token file: err = %v", err)
+	}
+	// Nowhere to save it: refuse to start, never run without one.
+	t.Setenv(DataDirEnv, filepath.Join(path, "not-a-folder"))
+	if _, err := Load(open); err == nil {
+		t.Error("an unwritable data folder must be an error")
+	}
+}
+
+// Paths are matched after decoding: these could never match, so a password
+// on them would protect nothing.
+func TestDeadRoutePaths(t *testing.T) {
+	for _, path := range []string{"/a//b", "/my%20app", "/%61dmin"} {
+		_, err := Load(write(t, "routes:\n  - path: \""+path+"\"\n    backends: [{url: \"http://a:1\"}]\n"))
+		if err == nil {
+			t.Errorf("path %q can never match: want an error", path)
+		}
+	}
+	if _, err := Load(write(t, "routes:\n  - path: \"/my app\"\n    backends: [{url: \"http://a:1\"}]\n")); err != nil {
+		t.Errorf("a space is fine: %v", err)
+	}
+}
+
+// One server behind two routes needs no made-up names.
+func TestSameServerInTwoRoutes(t *testing.T) {
+	cfg, err := Load(write(t, `routes:
+  - path: /api
+    backends: [{url: "http://nas:80"}]
+  - host: nas.home.lan
+    backends: [{url: "http://nas:80"}, {name: "nas:80-2", url: "http://other:80"}]
+  - host: files.home.lan
+    backends: [{url: "http://nas:80"}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, b := range cfg.allBackends() {
+		names = append(names, b.Name)
+	}
+	if got, want := strings.Join(names, " "), "nas:80 nas:80-3 nas:80-2 nas:80-4"; got != want {
+		t.Errorf("names = %q, want %q", got, want)
+	}
+	// The same URL twice in one group is a typo, not two servers.
+	if _, err := LoadWith("none.yaml", Overrides{Backends: ParseBackends("nas:80,nas:80")}); err == nil {
+		t.Error("the same backend twice: want an error")
 	}
 }
 
@@ -426,5 +522,31 @@ func TestHTTPSConfig(t *testing.T) {
 		if _, err := Load(write(t, minimal+yaml)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// "unilb -init" with the flags you start with writes a file that does the same.
+func TestStarterKeepsEveryFlag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	o := Overrides{Listen: ":80", HealthPath: "/healthz", AccessLog: true}
+	for _, s := range []string{"/api=nas:80", "files.home.lan=nas:80"} { // one server, two routes
+		r, err := ParseRoute(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Routes = append(o.Routes, r)
+	}
+	if err := WriteStarter(path, o); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Listen != ":80" || cfg.HealthCheck.Path != "/healthz" || !cfg.Log.Access {
+		t.Errorf("listen %q, health %q, access log %v", cfg.Listen, cfg.HealthCheck.Path, cfg.Log.Access)
+	}
+	if o.Routes[0].Backends[0].Name != "" {
+		t.Error("Starter changed the caller's settings")
 	}
 }

@@ -80,6 +80,20 @@ func (h *Handler) Answers() []RouteAnswers {
 // Unrouted counts requests that matched no route (they got a 404).
 func (h *Handler) Unrouted() int64 { return h.unrouted.Load() }
 
+// CarryCounts continues old's counters after a config reload, for the
+// routes both have: counters that drop to zero look like a restart. Call it
+// before h serves. Requests old is still finishing are counted too.
+func (h *Handler) CarryCounts(old *Handler) {
+	h.unrouted = old.unrouted
+	for _, was := range old.routes {
+		for _, rt := range h.routes {
+			if rt.Name == was.Name {
+				h.answers[rt] = old.answers[was]
+			}
+		}
+	}
+}
+
 // Handler is an http.Handler: anything with a ServeHTTP method can serve web requests.
 type Handler struct {
 	routes []*Route
@@ -88,7 +102,7 @@ type Handler struct {
 
 	// Answers per route by status class (1xx..5xx), for metrics.
 	answers  map[*Route]*[5]atomic.Int64
-	unrouted atomic.Int64 // requests that matched no route
+	unrouted *atomic.Int64 // requests that matched no route
 
 	// One ReverseProxy per backend. Each one has its target baked in, and
 	// its own Transport (connection settings), so later a cloud backend can
@@ -111,7 +125,7 @@ func NewRouter(routes []Route, opts Options) *Handler {
 		opts.ConnectTimeout = 2 * time.Second
 	}
 	h := &Handler{opts: opts, gate: access.NewGate(), proxies: make(map[*balancer.Backend]*httputil.ReverseProxy),
-		answers: map[*Route]*[5]atomic.Int64{}}
+		answers: map[*Route]*[5]atomic.Int64{}, unrouted: new(atomic.Int64)}
 	for i := range routes {
 		rt := &routes[i]
 		h.routes = append(h.routes, rt)

@@ -139,6 +139,9 @@ func build(cfg *config.Config, version string, prev *App) (*App, error) {
 		AccessLog:       cfg.Log.Access,
 		OnFailure:       a.checker.ReportFailure, // passive health checks
 	})
+	if prev != nil {
+		a.handler.CarryCounts(prev.handler)
+	}
 	a.proxy = &http.Server{
 		Handler: a.handler,
 		// Protects against clients that send headers very slowly to tie up
