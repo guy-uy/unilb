@@ -10,11 +10,10 @@ set -euo pipefail
 
 image=${1:?usage: smoke-test.sh <image> [expected-version]}
 want_version=${2:-}
-token="smoke-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 net="unilb-smoke-$$"
 
 cleanup() {
-  docker rm -f unilb-smoke-lb unilb-smoke-a unilb-smoke-b > /dev/null 2>&1 || true
+  docker rm -f -v unilb-smoke-lb unilb-smoke-a unilb-smoke-b > /dev/null 2>&1 || true
   docker network rm "$net" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -27,10 +26,11 @@ fi
 docker network create "$net" > /dev/null
 docker run -d --name unilb-smoke-a --network "$net" unilb-demo-backend -port 9001 -name a > /dev/null
 docker run -d --name unilb-smoke-b --network "$net" unilb-demo-backend -port 9001 -name b > /dev/null
+# No token given: the container must make one itself.
 docker run -d --name unilb-smoke-lb --network "$net" -p 127.0.0.1:18080:8080 -p 127.0.0.1:19090:9090 \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
   -e UNILB_BACKENDS="a=http://unilb-smoke-a:9001,b=http://unilb-smoke-b:9001" \
-  -e UNILB_ADMIN_TOKEN="$token" "$image" > /dev/null
+  --mount type=volume,dst=/var/lib/unilb "$image" > /dev/null
 
 echo "waiting for the container to report healthy..."
 for _ in $(seq 1 30); do
@@ -53,6 +53,8 @@ if [ -n "$want_version" ]; then
 fi
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19090/backends)
 [ "$code" = 401 ] || fail "admin API without token answered $code, want 401"
+token=$(docker exec unilb-smoke-lb unilb -show-token) || fail "no admin token was made"
+[ "${#token}" -ge 32 ] || fail "the made token is too short"
 curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:19090/backends > /dev/null || fail "admin API with token"
 
 # 3. A backend dies: users don't notice.

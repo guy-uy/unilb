@@ -9,8 +9,9 @@ ARG TARGETPLATFORM
 COPY $TARGETPLATFORM/unilb /usr/local/bin/unilb
 COPY deploy/config.docker.yaml /etc/unilb/config.yaml
 ENV UNILB_CONFIG=/etc/unilb/config.yaml
+ENV UNILB_DATA_DIR=/var/lib/unilb
 WORKDIR /var/lib/unilb
-EXPOSE 8080 9090
+EXPOSE 8080 8443 9090
 HEALTHCHECK --interval=15s --timeout=4s --start-period=10s --retries=3 \
     CMD ["/usr/local/bin/unilb", "-healthcheck"]
 ENTRYPOINT ["/usr/local/bin/unilb"]

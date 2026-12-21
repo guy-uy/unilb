@@ -48,10 +48,6 @@ spec:
   template:
     metadata:
       labels: { app: unilb }
-      annotations:
-        # Changing the config changes this value, which restarts the pod.
-        # (Update it by hand, or let Kustomize/Helm do it.)
-        config-version: "1"
     spec:
       automountServiceAccountToken: false # it never talks to the Kubernetes API
       terminationGracePeriodSeconds: 20   # the LB drains for up to 15 s
@@ -96,8 +92,9 @@ spec:
       volumes:
         - name: config
           configMap: { name: unilb }
-        # The AI feedback dataset. emptyDir is lost when the pod is replaced:
-        # use a PersistentVolumeClaim to keep it.
+        # Saved dashboard changes, the local CA, the AI feedback dataset.
+        # emptyDir is lost when the pod is replaced: use a
+        # PersistentVolumeClaim to keep them.
         - name: data
           emptyDir: {}
 ---

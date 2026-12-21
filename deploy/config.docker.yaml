@@ -2,8 +2,10 @@
 #
 # Backends come from the environment, so the same image works everywhere:
 #   UNILB_BACKENDS     "web-1=http://10.0.0.5:80,web-2=http://10.0.0.6:80"
-#   UNILB_ADMIN_TOKEN  a long random secret (required: the admin port is
-#                    reachable from outside the container)
+#   UNILB_ADMIN_TOKEN  the dashboard token, 16 characters or more. Without
+#                    it UniLB makes one: docker exec CONTAINER unilb -show-token
+# or from the command line, as for the unilb program:
+#   docker run ... ghcr.io/guy-uy/unilb web-1=10.0.0.5:80 web-2=10.0.0.6:80
 #
 # For more control (AI advisor, policy, health checks...), mount your own file:
 #   -v ./my-config.yaml:/etc/unilb/config.yaml:ro

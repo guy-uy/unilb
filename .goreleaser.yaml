@@ -36,10 +36,15 @@ archives:
       - README.md
       - config.yaml
       - docs/deployment.md
+      - docs/guide.md
       - deploy/systemd/unilb.service
 
+# The installers are part of the release, so "latest" always gets the one that
+# matches, and their checksums are signed with the rest.
 checksum:
   name_template: checksums.txt
+  extra_files:
+    - glob: scripts/install.*
 
 # A "software bill of materials" for each archive: the list of everything
 # inside, so users can check it against vulnerability databases.
@@ -90,6 +95,8 @@ changelog:
 release:
   # v1.2.3-rc.1 is published as a pre-release and doesn't move "latest".
   prerelease: auto
+  extra_files:
+    - glob: scripts/install.*
   footer: |
     ## Verify this release
 
