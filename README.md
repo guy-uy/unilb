@@ -11,6 +11,7 @@ approve it.
 [![CI](https://github.com/guy-uy/unilb/actions/workflows/ci.yml/badge.svg)](https://github.com/guy-uy/unilb/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8?logo=go&logoColor=white)
 ![Image](https://img.shields.io/badge/image-6%20MB-2496ED?logo=docker&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platforms](https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Raspberry%20Pi-555)
 
 <picture>
@@ -120,3 +121,8 @@ straight from Let's Encrypt, and running several UniLBs as a cluster.
 - [Reference](docs/reference.md): commands, settings, how it decides, the API
 - [Deployment](docs/deployment.md): Docker, systemd, Kubernetes, verifying a release
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+## License
+
+[MIT](LICENSE): use it, change it and share it freely, and keep the copyright
+notice.

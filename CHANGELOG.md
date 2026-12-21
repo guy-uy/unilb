@@ -6,6 +6,8 @@ All notable changes to UniLB are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-21
+
 The first release. Everything below is new.
 
 ### Load balancing
@@ -127,4 +129,5 @@ The first release. Everything below is new.
 - Docker Compose (with the local AI), systemd and Kubernetes setups.
 - Signed releases with build provenance and SBOMs; actions pinned by commit.
 
-[Unreleased]: https://github.com/guy-uy/unilb/commits/main
+[Unreleased]: https://github.com/guy-uy/unilb/compare/v0.1.0...main
+[0.1.0]: https://github.com/guy-uy/unilb/releases/tag/v0.1.0

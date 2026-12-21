@@ -45,7 +45,7 @@ rest again before each release.
 - [x] Changelog, contributing guide, code of conduct, security policy, issue forms
 
 ### Going public (**by hand**, first release only, in this order)
-- [ ] Choose a license and add it as `LICENSE`: without one, nobody may legally use the code
+- [x] Choose a license and add it as `LICENSE` (MIT): without one, nobody may legally use the code
 - [ ] Rename the repository to `unilb`: every link, the Go module and the signature checks use that name
 - [ ] Make the repository public: provenance attestations and CodeQL need it
 - [ ] Turn on private vulnerability reporting, secret scanning and push protection (Settings → Advanced Security)
@@ -56,7 +56,8 @@ rest again before each release.
 
 ## Every release
 
-1. In [CHANGELOG.md](../CHANGELOG.md), rename "Unreleased" to the version and date.
+1. In [CHANGELOG.md](../CHANGELOG.md), put a heading with the version and date
+   under "Unreleased".
 2. Check that CI is green on `main`.
 3. Tag it:
 
